@@ -21,6 +21,7 @@
     "deep-link:default",
     "opener:allow-open-url",
     "opener:allow-default-urls",
+    "process:allow-exit",
     "process:allow-restart",
     "updater:default"
   ]
