@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TmuxWindow } from "./tmuxParse";
-import { loadTmuxWindowListing } from "./tmuxWindows";
+import { forgetTmuxSnapshot, loadTmuxWindowListing, readTmuxSnapshot, tmuxSnapshotKey, writeTmuxSnapshot } from "./tmuxWindows";
 
 function window(id: string, name: string): TmuxWindow {
   return { id, index: "0", name, active: true, command: "zsh", paneTitle: "" };
@@ -36,5 +36,29 @@ describe("loadTmuxWindowListing", () => {
       windows: [],
     });
     expect(listWindows).not.toHaveBeenCalled();
+  });
+});
+
+describe("tmux listing snapshots", () => {
+  const key = tmuxSnapshotKey("server-1", "session-1");
+
+  afterEach(() => forgetTmuxSnapshot(key));
+
+  it("keeps a listing per server and session so a remount can repaint it", () => {
+    const snapshot = { session: "main", windows: [window("@0", "main")], panes: [], paneAgents: undefined };
+
+    writeTmuxSnapshot(key, snapshot);
+
+    expect(readTmuxSnapshot(key)).toEqual(snapshot);
+    expect(readTmuxSnapshot(tmuxSnapshotKey("server-2", "session-1"))).toBeUndefined();
+    expect(readTmuxSnapshot(tmuxSnapshotKey("server-1", "session-2"))).toBeUndefined();
+  });
+
+  it("forgets a listing that no longer loads", () => {
+    writeTmuxSnapshot(key, { session: "main", windows: [window("@0", "main")], panes: [], paneAgents: undefined });
+
+    forgetTmuxSnapshot(key);
+
+    expect(readTmuxSnapshot(key)).toBeUndefined();
   });
 });

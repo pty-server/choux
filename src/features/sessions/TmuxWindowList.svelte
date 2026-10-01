@@ -7,7 +7,7 @@
   import { agentLabelFor } from "./agentDetect";
   import { parseProcessRows, processListArgs, subtreeAgents } from "./processTree";
   import { clientsFormat, panesFormat, parsePanes, parseTty, parseWindows, sessionNameForTty, windowDetail, windowsFormat, type TmuxPane, type TmuxWindow } from "./tmuxParse";
-  import { loadTmuxWindowListing } from "./tmuxWindows";
+  import { forgetTmuxSnapshot, loadTmuxWindowListing, readTmuxSnapshot, tmuxSnapshotKey, writeTmuxSnapshot } from "./tmuxWindows";
 
   interface Props {
     session: Session;
@@ -21,10 +21,13 @@
   const REFRESH_MS = 15_000;
   const EXEC_TIMEOUT_MS = 3000;
 
-  let windows = $state<TmuxWindow[]>([]);
-  let panes = $state<TmuxPane[]>([]);
-  let paneAgents = $state<Record<string, string> | undefined>(undefined);
-  let tmuxSession: string | undefined;
+  const snapshotKey = tmuxSnapshotKey(serverId, session.id);
+  const restored = readTmuxSnapshot(snapshotKey);
+
+  let windows = $state<TmuxWindow[]>(restored?.windows ?? []);
+  let panes = $state<TmuxPane[]>(restored?.panes ?? []);
+  let paneAgents = $state<Record<string, string> | undefined>(restored?.paneAgents);
+  let tmuxSession: string | undefined = restored?.session;
 
   let agentStates = $derived(serverRegistry.get(serverId)?.agentStates ?? {});
 
@@ -108,7 +111,9 @@
     if (!execEnabled || tmuxSession === undefined) return;
     if (await stdoutOrUndefined("tmux", ["select-window", "-t", window.id]) === undefined) return;
     const listed = await listWindows(tmuxSession);
-    if (listed !== undefined) windows = listed;
+    if (listed === undefined) return;
+    windows = listed;
+    writeTmuxSnapshot(snapshotKey, { session: tmuxSession, windows: listed, panes, paneAgents });
   }
 
   $effect(() => {
@@ -116,6 +121,7 @@
       windows = [];
       panes = [];
       paneAgents = undefined;
+      forgetTmuxSnapshot(snapshotKey);
       return;
     }
     let cancelled = false;
@@ -126,11 +132,13 @@
         if (cancelled) return;
         windows = next;
         panes = nextPanes;
+        writeTmuxSnapshot(snapshotKey, { session: tmuxSession, windows: next, panes: nextPanes, paneAgents });
       } catch {
         if (!cancelled) {
           windows = [];
           panes = [];
           paneAgents = undefined;
+          forgetTmuxSnapshot(snapshotKey);
         }
       }
     };
