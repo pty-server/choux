@@ -86,14 +86,15 @@ impl fmt::Display for PoolError {
     }
 }
 
-struct Shared<L> {
+struct Kept<L> {
     connection: Option<HttpConnection<L>>,
     idle_since: Instant,
 }
 
 pub struct HttpPool<C: Connector> {
     connector: C,
-    shared: Mutex<Shared<C::Link>>,
+    shared: Mutex<Kept<C::Link>>,
+    dedicated: Mutex<Kept<C::Link>>,
     unavailable: StdMutex<Option<(Instant, LinkFailure)>>,
     waiting: AtomicUsize,
     opened: AtomicUsize,
@@ -106,7 +107,11 @@ impl<C: Connector> HttpPool<C> {
     pub fn new(connector: C, deadline: Duration) -> Self {
         Self {
             connector,
-            shared: Mutex::new(Shared {
+            shared: Mutex::new(Kept {
+                connection: None,
+                idle_since: Instant::now(),
+            }),
+            dedicated: Mutex::new(Kept {
                 connection: None,
                 idle_since: Instant::now(),
             }),
@@ -163,13 +168,7 @@ impl<C: Connector> HttpPool<C> {
                     };
                     self.shared_exchange(request, &sent).await
                 }
-                Lane::Dedicated => {
-                    let request = Request {
-                        keep_alive: false,
-                        ..*request
-                    };
-                    self.dedicated_exchange(request, &sent).await
-                }
+                Lane::Dedicated => self.dedicated_exchange(request, &sent).await,
             }
         };
         let may_have_applied = || sent.load(Ordering::SeqCst) && !is_idempotent(request.method);
@@ -214,11 +213,41 @@ impl<C: Connector> HttpPool<C> {
 
     async fn dedicated_exchange(
         &self,
-        request: Request<'_>,
+        request: &Request<'_>,
         sent: &AtomicBool,
     ) -> Result<Response, PoolError> {
         self.check_open()?;
         self.check_available()?;
+        let Ok(mut kept) = self.dedicated.try_lock() else {
+            return self.single_use_exchange(request, sent).await;
+        };
+        let request = Request {
+            keep_alive: true,
+            ..*request
+        };
+        if let Some(mut connection) = kept.take_reusable() {
+            match send_tracked(&mut connection, &request, sent).await {
+                Ok(response) => return Ok(kept.keep(connection, response)),
+                Err(error) if retry_on_fresh_connection(&error, request.method) => {}
+                Err(error) => return Err(self.fail(connection, error, request.method).await),
+            }
+        }
+        let mut connection = HttpConnection::new(self.open().await?);
+        match send_tracked(&mut connection, &request, sent).await {
+            Ok(response) => Ok(kept.keep(connection, response)),
+            Err(error) => Err(self.fail(connection, error, request.method).await),
+        }
+    }
+
+    async fn single_use_exchange(
+        &self,
+        request: &Request<'_>,
+        sent: &AtomicBool,
+    ) -> Result<Response, PoolError> {
+        let request = Request {
+            keep_alive: false,
+            ..*request
+        };
         let mut connection = HttpConnection::new(self.open().await?);
         match send_tracked(&mut connection, &request, sent).await {
             Ok(response) => Ok(response),
@@ -263,7 +292,7 @@ impl<C: Connector> HttpPool<C> {
     }
 }
 
-impl<L: Link> Shared<L> {
+impl<L: Link> Kept<L> {
     fn take_reusable(&mut self) -> Option<HttpConnection<L>> {
         let mut connection = self.connection.take()?;
         (self.idle_since.elapsed() < REUSE_IDLE_LIMIT && !connection.stream_mut().has_ended())
@@ -698,9 +727,59 @@ mod tests {
         );
 
         assert_eq!(response.unwrap().body, b"done");
-        assert!(head.contains("Connection: close"), "{head}");
+        assert!(!head.contains("Connection: close"), "{head}");
         assert!(!blocked.is_finished());
         blocked.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keeps_the_dedicated_connection_alive_across_requests() {
+        let pool = pool(Duration::from_secs(15));
+        let mut server = pool.connector.link();
+        let headers = HashMap::new();
+        let post = request("POST", &headers);
+
+        let (first, _) = tokio::join!(
+            pool.request(&post, Lane::Dedicated),
+            answer(&mut server, "a")
+        );
+        let (second, head) = tokio::join!(
+            pool.request(&post, Lane::Dedicated),
+            answer(&mut server, "b")
+        );
+
+        assert_eq!(first.unwrap().body, b"a");
+        assert_eq!(second.unwrap().body, b"b");
+        assert!(!head.contains("Connection: close"), "{head}");
+        assert_eq!(pool.connections_opened(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gives_a_second_dedicated_request_its_own_connection() {
+        let pool = Arc::new(pool(Duration::from_secs(15)));
+        let _stuck = pool.connector.link();
+        let mut spare = pool.connector.link();
+        let busy = tokio::spawn({
+            let pool = Arc::clone(&pool);
+            async move {
+                let headers = HashMap::new();
+                pool.request(&request("POST", &headers), Lane::Dedicated)
+                    .await
+                    .is_ok()
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        let headers = HashMap::new();
+        let post = request("POST", &headers);
+        let (response, head) =
+            tokio::join!(pool.request(&post, Lane::Dedicated), answer(&mut spare, "done"));
+
+        assert_eq!(response.unwrap().body, b"done");
+        assert!(head.contains("Connection: close"), "{head}");
+        assert_eq!(pool.connections_opened(), 2);
+        assert!(!busy.is_finished());
+        busy.abort();
     }
 
     #[tokio::test(start_paused = true)]
