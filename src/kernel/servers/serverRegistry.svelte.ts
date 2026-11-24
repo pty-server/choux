@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION, type EventControl, type ExecSessionRequest, type ExecSessionResponse, type Session } from "@pty-server/protocol";
+import { PROTOCOL_VERSION, type EventControl, type ExecSessionRequest, type ExecSessionResponse, type Session, type SessionEndpoint } from "@pty-server/protocol";
 import { SvelteMap } from "svelte/reactivity";
 import { ApiError, createApiClient, describeConnectionFailure, serverApiConfig, type ApiClientConfig } from "../transport/api";
 import { EventStreamController } from "../transport/events";
@@ -58,6 +58,23 @@ function isSessionUpdateEvent(value: unknown): value is { name?: string; workspa
 
 function isStringRecord(value: unknown): value is Record<string, string> {
   return isEventData(value) && Object.values(value).every((entry) => typeof entry === "string");
+}
+
+const ENDPOINT_SOURCES: readonly string[] = ["socket", "output", "reported"];
+
+function isSessionEndpoint(value: unknown): value is SessionEndpoint {
+  return isEventData(value)
+    && typeof value.port === "number"
+    && Array.isArray(value.bind)
+    && value.bind.every((address) => typeof address === "string")
+    && (value.url === undefined || typeof value.url === "string")
+    && typeof value.source === "string"
+    && ENDPOINT_SOURCES.includes(value.source)
+    && typeof value.firstSeen === "number";
+}
+
+function isEndpointsEvent(value: unknown): value is { endpoints: SessionEndpoint[] } {
+  return isEventData(value) && Array.isArray(value.endpoints) && value.endpoints.every(isSessionEndpoint);
 }
 
 function isExitedEvent(value: unknown): value is NonNullable<Session["exited"]> {
@@ -391,6 +408,15 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
         conn.sessions = existingIndex === -1
           ? [...conn.sessions, created]
           : conn.sessions.map((candidate) => candidate.id === event.sessionId ? created : candidate);
+        return;
+      }
+      if (event.type === "session.endpoints" && isEndpointsEvent(event.data)) {
+        const { endpoints } = event.data;
+        if (!conn.sessions.some((candidate) => candidate.id === event.sessionId)) return;
+        sessionEventRevision += 1;
+        conn.sessions = conn.sessions.map((candidate) => (
+          candidate.id === event.sessionId ? { ...candidate, endpoints } : candidate
+        ));
         return;
       }
       if (event.type === "session.exited" && isExitedEvent(event.data)) {

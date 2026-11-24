@@ -221,3 +221,36 @@ test("local autostart opens exactly one home project with one session on a fresh
   assert.equal(session.workspaceId, workspaces[0].id);
   assert.equal((await fresh.client.getSessions()).length, 1);
 });
+
+test("a runner session's printed URL and a port it opens later reach the session record as links", async () => {
+  const { endpointLinks } = await import("../src/features/sessions/endpoints.ts");
+  const runner = await shared.client.createWorkspace({ path: tempDirectory("choux-runners-root-"), kind: "runner" });
+  const port = pickPort();
+  const server = `require('net').createServer().listen(${port}, '127.0.0.1')`;
+  const session = await shared.client.createSession(sessionBody(runner.id, {
+    cmd: "sh",
+    args: ["-c", `printf 'Local: http://localhost:%s/\\n' ${port + 1}; sleep 1; exec "${process.execPath}" -e "${server}"`],
+  }));
+
+  const printed = await waitFor(async () => (await shared.client.getSessions(runner.id))
+    .find((candidate) => candidate.id === session.id && candidate.endpoints?.some((endpoint) => endpoint.source === "output")));
+  assert.deepEqual(endpointLinks(printed.endpoints, { host: "localhost", remote: false }).map(({ href }) => href), [
+    `http://localhost:${port + 1}/`,
+  ]);
+
+  if (process.platform === "linux") {
+    const listening = await waitFor(async () => (await shared.client.getSessions(runner.id))
+      .find((candidate) => candidate.id === session.id && candidate.endpoints?.some((endpoint) => endpoint.port === port)), 8000);
+    assert.deepEqual(listening.endpoints.find((endpoint) => endpoint.port === port), {
+      port,
+      bind: ["127.0.0.1"],
+      source: "socket",
+      firstSeen: listening.endpoints.find((endpoint) => endpoint.port === port).firstSeen,
+    });
+  }
+
+  await shared.client.signalSession(session.id, "SIGTERM");
+  const exited = await waitFor(async () => (await shared.client.getSessions(runner.id))
+    .find((candidate) => candidate.id === session.id && candidate.exited !== undefined));
+  assert.deepEqual(exited.endpoints, []);
+});

@@ -6,6 +6,7 @@
   import { defaultSidebarWidth, maxSidebarWidth, minSidebarWidth } from "../storage/sidebarWidthStore";
   import type { ChromeSlotItem, SessionDropPosition } from "../../registry/types";
   import type { SessionProfile } from "../../registry/sessionProfiles";
+  import type { EndpointLinkTarget } from "../../registry/serverTransport";
 
   interface Props {
     selectedWorkspace: Workspace | undefined;
@@ -34,6 +35,8 @@
     sessionProfiles?: SessionProfile[];
     onLaunchProfile?: (profileId: string) => void;
     creationBlocked?: string;
+    endpointTarget?: EndpointLinkTarget;
+    onOpenUrl?: (url: string) => void;
     onClose: () => void;
   }
 
@@ -64,6 +67,8 @@
     sessionProfiles = [],
     onLaunchProfile,
     creationBlocked,
+    endpointTarget,
+    onOpenUrl,
     onClose,
   }: Props = $props();
 
@@ -144,6 +149,8 @@
       {moveBlocker}
       onMove={onMoveSession}
       onReorder={onReorderSession}
+      {endpointTarget}
+      onOpenUrl={isRunner ? onOpenUrl : undefined}
     />
     {#if isRunner}
       {#if onRemoveSessions && exitedRunnerSessions.length > 0}

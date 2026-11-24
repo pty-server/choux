@@ -164,3 +164,33 @@ export function serverAddressSummary(server: ServerAddress): string {
       return server.url;
   }
 }
+
+export interface EndpointLinkTarget {
+  readonly host: string;
+  readonly remote: boolean;
+}
+
+export function isLoopbackHost(host: string): boolean {
+  return host === "localhost"
+    || host.endsWith(".localhost")
+    || host === "[::1]"
+    || host === "::1"
+    || /^127\.\d+\.\d+\.\d+$/.test(host);
+}
+
+export function endpointLinkTarget(server: ServerAddress): EndpointLinkTarget | undefined {
+  switch (server.transport?.kind) {
+    case "local":
+    case "wsl":
+      return { host: "localhost", remote: false };
+    case "ssh":
+      return undefined;
+  }
+  let host: string;
+  try {
+    host = new URL(server.url).hostname;
+  } catch {
+    return undefined;
+  }
+  return isLoopbackHost(host) ? { host: "localhost", remote: false } : { host, remote: true };
+}

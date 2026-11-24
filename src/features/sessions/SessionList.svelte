@@ -3,6 +3,8 @@
   import { SvelteSet } from "svelte/reactivity";
   import type { Session, Workspace } from "@pty-server/protocol";
   import type { SessionDropPosition } from "../../registry/types";
+  import type { EndpointLinkTarget } from "../../registry/serverTransport";
+  import { endpointLinks } from "./endpoints";
   import { sessionLocation, sessionState } from "./runnerRow";
 
   interface Props {
@@ -23,6 +25,8 @@
     onMove?: (session: Session, workspaceId: string) => void;
     onReorder?: (movedSessionId: string, targetSessionId: string, position: SessionDropPosition) => void;
     sessionExtra?: Snippet<[Session]>;
+    endpointTarget?: EndpointLinkTarget;
+    onOpenUrl?: (url: string) => void;
   }
 
   let {
@@ -43,6 +47,8 @@
     onMove,
     onReorder,
     sessionExtra,
+    endpointTarget,
+    onOpenUrl,
   }: Props = $props();
   let exitedSessions = $derived(sessions.filter((session) => session.exited !== undefined));
   let sortedSessions = $derived(onReorder ? sessions : [...sessions].sort((a, b) => sortKey(b) - sortKey(a)));
@@ -179,6 +185,18 @@
           >{session.exited ? "×" : "●"}</span>
         </button>
       </div>
+      {#if onOpenUrl && session.endpoints?.length}
+        <div class="endpoints">
+          {#each endpointLinks(session.endpoints, endpointTarget) as link (link.key)}
+            {#if link.href}
+              {@const href = link.href}
+              <button type="button" class="endpoint" class:secondary={!link.primary} title={link.title} onclick={() => onOpenUrl(href)}>{link.label}</button>
+            {:else}
+              <span class="endpoint unreachable" class:secondary={!link.primary} title={link.title}>{link.label}</span>
+            {/if}
+          {/each}
+        </div>
+      {/if}
       {#if sessionExtra}
         {@render sessionExtra(session)}
       {/if}
@@ -336,6 +354,44 @@
 
   .status-icon.exited {
     color: var(--fg-dim);
+  }
+
+  .endpoints {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    padding: 0 var(--sp-2) var(--sp-1);
+  }
+
+  .endpoint {
+    padding: 0 var(--sp-1);
+    background: transparent;
+    color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+    border-radius: 3px;
+    font: inherit;
+    font-family: var(--font-mono, monospace);
+    font-size: 0.72rem;
+    cursor: pointer;
+  }
+
+  .endpoint:hover,
+  .endpoint:focus-visible {
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+  }
+
+  .endpoint.secondary {
+    color: var(--fg-dim);
+    border-color: var(--border);
+  }
+
+  .endpoint.unreachable {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .endpoint.unreachable:hover {
+    background: transparent;
   }
 
   .context-menu {

@@ -755,6 +755,46 @@ describe("server registry event stream", () => {
     expect(registry.get(conn.config.id)?.terminalTitles).toEqual({});
   });
 
+  it("replaces a session's endpoints from the event stream and ignores malformed lists", async () => {
+    const sockets: MockEventSocket[] = [];
+    const registry = createServerRegistry({
+      createClient: () => clientWith({ sessions: [{ id: "session-1" }] }),
+      createEventSocket: () => {
+        const socket = new MockEventSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      pollIntervalMs: 1000,
+    });
+    const conn = await registry.addServer({ url: "http://one.test", token: "one" });
+    await settle();
+    const socket = sockets[0];
+    if (!socket) throw new Error("Expected an event socket");
+    const endpoints = [
+      { port: 5173, bind: ["::"], url: "http://localhost:5173/", source: "output", firstSeen: 1 },
+      { port: 24678, bind: ["127.0.0.1"], source: "socket", firstSeen: 2 },
+    ];
+
+    socket.onmessage?.({ data: JSON.stringify({
+      t: "event",
+      event: { sessionId: "session-1", type: "session.endpoints", data: { endpoints } },
+    }) });
+    expect(registry.get(conn.config.id)?.sessions[0]?.endpoints).toEqual(endpoints);
+
+    socket.onmessage?.({ data: JSON.stringify({
+      t: "event",
+      event: { sessionId: "session-1", type: "session.endpoints", data: { endpoints: [{ port: "5173" }] } },
+    }) });
+    expect(registry.get(conn.config.id)?.sessions[0]?.endpoints).toEqual(endpoints);
+
+    socket.onmessage?.({ data: JSON.stringify({
+      t: "event",
+      event: { sessionId: "session-1", type: "session.endpoints", data: { endpoints: [] } },
+    }) });
+    expect(registry.get(conn.config.id)?.sessions[0]?.endpoints).toEqual([]);
+    await registry.removeServer(conn.config.id);
+  });
+
   it("keeps an event-applied rename when an older poll finishes later", async () => {
     let resolveStaleSessions: ((sessions: unknown[]) => void) | undefined;
     const sockets: MockEventSocket[] = [];

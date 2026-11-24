@@ -13,6 +13,7 @@
   import { activeTerminalClipboard } from "./terminalClipboard";
   import { writeClipboardText } from "../platform/clipboard";
   import { openExternalUrl } from "../platform/openUrl";
+  import { endpointLinkTarget } from "../../registry/serverTransport";
   import { accentPalette } from "../storage/serverConfigStore";
   import { clampSidebarWidth, defaultSidebarWidth, getSidebarWidth, saveSidebarWidth } from "../storage/sidebarWidthStore";
   import { getSessionOrder, orderSessions, reorderSessionIds, replaceSessionId, saveSessionOrder, sessionOrderScope, type SessionOrder } from "../storage/sessionOrderStore";
@@ -213,6 +214,7 @@
   );
   let focusedTerminalTitle = $derived(focusedSessionId ? terminalTitles[focusedSessionId] : undefined);
   let focusedServerConfig = $derived(selectedServerId ? serverRegistry.get(selectedServerId)?.config : undefined);
+  let endpointTarget = $derived(focusedServerConfig ? endpointLinkTarget(focusedServerConfig) : undefined);
   let selectedServerInfo = $derived(selectedServerId ? serverRegistry.get(selectedServerId)?.info : undefined);
   let moveBlocker = $derived(sessionMoveBlocker(selectedServerId ? serverRegistry.get(selectedServerId) : undefined));
   let creationBlocked = $derived(
@@ -312,6 +314,8 @@
         {sessionProfiles}
         {onLaunchProfile}
         {creationBlocked}
+        {endpointTarget}
+        onOpenUrl={openExternalUrl}
         onClose={() => (sidebarCollapsed = true)}
       />
     {/if}
