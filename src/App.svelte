@@ -321,17 +321,21 @@
     registry.refresh(selectedServerId);
   }
 
-  async function handleRemoveSession(session: Session): Promise<void> {
+  async function handleRemoveSessions(sessions: Session[]): Promise<void> {
     const serverId = selectedServerId;
-    if (!serverId) return;
+    if (!serverId || sessions.length === 0) return;
     const targetConn = registry.get(serverId);
     if (!targetConn) return;
     try {
       const token = await getServerToken(targetConn.config);
       if (serverUsesToken(targetConn.config) && !token) throw new Error("No saved token for the selected server.");
-      await apiFor(targetConn.config, token).deleteSession(session.id);
-      if (focusedSessionId === session.id) focusedSessionId = undefined;
+      const api = apiFor(targetConn.config, token);
+      const results = await Promise.allSettled(sessions.map((session) => api.deleteSession(session.id)));
+      const removedIds = new Set(sessions.filter((_, index) => results[index].status === "fulfilled").map((session) => session.id));
+      if (focusedSessionId !== undefined && removedIds.has(focusedSessionId)) focusedSessionId = undefined;
       registry.refresh(serverId);
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure) throw failure.reason;
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err), "session-remove");
     }
@@ -757,7 +761,8 @@
       focusedSessionId = session.id;
     }}
     onRenameSession={(session) => sessionToRename = session}
-    onRemoveSession={(session) => void handleRemoveSession(session)}
+    onRemoveSession={(session) => void handleRemoveSessions([session])}
+    onRemoveSessions={(sessions) => void handleRemoveSessions(sessions)}
     onStopSession={(session) => void handleSignalSession(session, "SIGTERM")}
     onForceKillSession={(session) => void handleSignalSession(session, "SIGKILL")}
     onRestartSession={handleRestartSession}

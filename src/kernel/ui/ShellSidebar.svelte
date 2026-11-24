@@ -21,6 +21,7 @@
     onSelectSession: (session: Session) => void;
     onRenameSession: (session: Session) => void;
     onRemoveSession?: (session: Session) => void;
+    onRemoveSessions?: (sessions: Session[]) => void;
     onStopSession?: (session: Session) => void;
     onForceKillSession?: (session: Session) => void;
     onRestartSession?: (session: Session) => Promise<void>;
@@ -50,6 +51,7 @@
     onSelectSession,
     onRenameSession,
     onRemoveSession,
+    onRemoveSessions,
     onStopSession,
     onForceKillSession,
     onRestartSession,
@@ -68,6 +70,7 @@
   let showNewSessionMenu = $state(false);
   let dragging = $state(false);
   let isRunner = $derived(selectedWorkspace?.kind === "runner");
+  let exitedRunnerSessions = $derived(isRunner ? mainSessions.filter((session) => session.exited !== undefined) : []);
 
   const keyboardStep = 16;
 
@@ -133,6 +136,7 @@
       onSelect={onSelectSession}
       onRename={onRenameSession}
       onRemove={isRunner ? onRemoveSession : undefined}
+      onRemoveExited={isRunner ? onRemoveSessions : undefined}
       onStop={isRunner ? onStopSession : undefined}
       onForceKill={isRunner ? onForceKillSession : undefined}
       onRestart={isRunner ? onRestartSession : undefined}
@@ -142,6 +146,11 @@
       onReorder={onReorderSession}
     />
     {#if isRunner}
+      {#if onRemoveSessions && exitedRunnerSessions.length > 0}
+        <button type="button" class="remove-exited" onclick={() => onRemoveSessions(exitedRunnerSessions)}>
+          Remove exited ({exitedRunnerSessions.length})
+        </button>
+      {/if}
       {#if mainSessions.length === 0}
         <div class="runner-hint">
           <p>No processes yet. Start one from a terminal, for example:</p>
@@ -176,8 +185,13 @@
     {/if}
     {#if foldedSessions.length > 0}
       <details>
-        <summary>Recently exited ({foldedSessions.length})</summary>
-        <SessionList sessions={foldedSessions} {terminalTitles} selectedSessionId={focusedSessionId} onSelect={onSelectSession} onRename={onRenameSession} onRemove={onRemoveSession} {moveTargets} {moveBlocker} onMove={onMoveSession} />
+        <summary>
+          <span>Recently exited ({foldedSessions.length})</span>
+          {#if onRemoveSessions}
+            <button type="button" class="remove-exited" onclick={(event) => { event.preventDefault(); onRemoveSessions(foldedSessions); }}>Remove all</button>
+          {/if}
+        </summary>
+        <SessionList sessions={foldedSessions} {terminalTitles} selectedSessionId={focusedSessionId} onSelect={onSelectSession} onRename={onRenameSession} onRemove={onRemoveSession} onRemoveExited={onRemoveSessions} {moveTargets} {moveBlocker} onMove={onMoveSession} />
       </details>
     {/if}
     {#each sidebarItems as item (item.id)}
@@ -389,10 +403,44 @@
   }
 
   summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
     font-size: 0.8rem;
     color: var(--fg-dim);
     cursor: pointer;
     padding: var(--sp-1) 0;
+  }
+
+  summary::before {
+    content: "▸";
+  }
+
+  details[open] > summary::before {
+    content: "▾";
+  }
+
+  summary > span {
+    flex: 1;
+  }
+
+  .remove-exited {
+    align-self: flex-end;
+    padding: 0 var(--sp-2);
+    background: transparent;
+    color: var(--fg-dim);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.75rem;
+  }
+
+  .remove-exited:hover,
+  .remove-exited:focus-visible {
+    color: #e05252;
+    border-color: currentColor;
   }
 
   /* Off-canvas drawer backdrop - a real (clickable) element rather than a

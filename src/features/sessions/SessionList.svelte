@@ -14,6 +14,7 @@
     onSelect?: (session: Session) => void;
     onRename?: (session: Session) => void;
     onRemove?: (session: Session) => void;
+    onRemoveExited?: (sessions: Session[]) => void;
     onStop?: (session: Session) => void;
     onForceKill?: (session: Session) => void;
     onRestart?: (session: Session) => Promise<void> | void;
@@ -33,6 +34,7 @@
     onSelect,
     onRename,
     onRemove,
+    onRemoveExited,
     onStop,
     onForceKill,
     onRestart,
@@ -42,6 +44,7 @@
     onReorder,
     sessionExtra,
   }: Props = $props();
+  let exitedSessions = $derived(sessions.filter((session) => session.exited !== undefined));
   let sortedSessions = $derived(onReorder ? sessions : [...sessions].sort((a, b) => sortKey(b) - sortKey(a)));
   let contextMenu = $state<{ session: Session; x: number; y: number } | undefined>(undefined);
   let moveMenuOpen = $state(false);
@@ -223,6 +226,9 @@
     {/if}
     {#if canRemove(menuSession) && !busy}
       <button type="button" role="menuitem" class="destructive" onclick={() => { onRemove?.(menuSession); contextMenu = undefined; }}>Remove session</button>
+    {/if}
+    {#if onRemoveExited && menuSession.exited && exitedSessions.length > 1}
+      <button type="button" role="menuitem" class="destructive" onclick={() => { onRemoveExited(exitedSessions); contextMenu = undefined; }}>Remove all exited ({exitedSessions.length})</button>
     {/if}
   </div>
 {/if}

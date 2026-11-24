@@ -42,6 +42,7 @@
     onSelectSession: (session: Session) => void;
     onRenameSession: (session: Session) => void;
     onRemoveSession?: (session: Session) => void;
+    onRemoveSessions?: (sessions: Session[]) => void;
     onStopSession?: (session: Session) => void;
     onForceKillSession?: (session: Session) => void;
     onRestartSession?: (session: Session) => Promise<Session | undefined>;
@@ -78,6 +79,7 @@
     onSelectSession,
     onRenameSession,
     onRemoveSession,
+    onRemoveSessions,
     onStopSession,
     onForceKillSession,
     onRestartSession,
@@ -297,6 +299,7 @@
         {onSelectSession}
         {onRenameSession}
         {onRemoveSession}
+        {onRemoveSessions}
         {onStopSession}
         {onForceKillSession}
         onRestartSession={onRestartSession ? restartSession : undefined}
