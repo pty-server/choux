@@ -83,6 +83,7 @@ jobs:
           HOMEBREW_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           brew tap pty-server/tap
+          brew trust pty-server/tap
           for token in $CASKS; do
             cp "tap/Casks/$token.rb" "$(brew --repository pty-server/tap)/Casks/$token.rb"
             brew audit --cask --strict --online "pty-server/tap/$token"
