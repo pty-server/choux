@@ -17,6 +17,7 @@
   import { accentPalette } from "../storage/serverConfigStore";
   import { clampSidebarWidth, defaultSidebarWidth, getSidebarWidth, saveSidebarWidth } from "../storage/sidebarWidthStore";
   import { getSessionOrder, orderSessions, reorderSessionIds, replaceSessionId, saveSessionOrder, sessionOrderScope, type SessionOrder } from "../storage/sessionOrderStore";
+  import { getWorkspaceColors, saveWorkspaceColors, withWorkspaceColor, workspaceColorScope, type WorkspaceColors } from "../storage/workspaceColorStore";
   import type { SessionDropPosition } from "../../registry/types";
   import type { WslServerTools } from "../../registry/wsl";
   import { agentStateKey } from "../../registry/agentStateKey";
@@ -112,6 +113,7 @@
   let sidebarCollapsed = $state(isNarrowViewport);
   let sidebarWidth = $state(defaultSidebarWidth);
   let sessionOrder = $state<SessionOrder>({});
+  let workspaceColors = $state<WorkspaceColors>({});
 
   $effect(() => {
     let cancelled = false;
@@ -128,6 +130,19 @@
     }).catch(() => {});
     return () => { cancelled = true; };
   });
+
+  $effect(() => {
+    let cancelled = false;
+    void getWorkspaceColors().then((colors) => {
+      if (!cancelled) workspaceColors = colors;
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  });
+
+  function changeWorkspaceColor(serverId: string, workspaceId: string, color: string | undefined): void {
+    workspaceColors = withWorkspaceColor(workspaceColors, workspaceColorScope(serverId, workspaceId), color);
+    void saveWorkspaceColors(workspaceColors).catch(() => {});
+  }
 
   async function commitSidebarWidth() {
     await tick();
@@ -279,6 +294,9 @@
         {selectedServerId}
         {selectedWorkspaceId}
         railItems={registry.railItems}
+        {workspaceColors}
+        colorPalette={accentPalette}
+        onChangeWorkspaceColor={changeWorkspaceColor}
         {onSelectWorkspace}
         {onAddWorkspace}
         {onCloseWorkspace}

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { workspaceColor } from "./workspaceColor";
+  import { defaultWorkspaceColor, readableTextColor } from "./workspaceColor";
+  import { workspaceColorScope, type WorkspaceColors } from "../storage/workspaceColorStore";
   import type { ChromeSlotItem } from "../../registry/types";
   import type { buildRailModel, RailTile } from "./railModel";
 
@@ -8,6 +9,9 @@
     selectedServerId: string | undefined;
     selectedWorkspaceId: string | undefined;
     railItems: ChromeSlotItem[];
+    workspaceColors: WorkspaceColors;
+    colorPalette: string[];
+    onChangeWorkspaceColor: (serverId: string, workspaceId: string, color: string | undefined) => void;
     onSelectWorkspace: (serverId: string, workspaceId: string) => void;
     onAddWorkspace: () => void;
     onCloseWorkspace?: (serverId: string, workspaceId: string) => void;
@@ -19,11 +23,17 @@
     selectedServerId,
     selectedWorkspaceId,
     railItems,
+    workspaceColors,
+    colorPalette,
+    onChangeWorkspaceColor,
     onSelectWorkspace,
     onAddWorkspace,
     onCloseWorkspace,
     onClose,
   }: Props = $props();
+
+  const contextMenuWidth = 216;
+  const contextMenuMaxHeight = 240;
 
   let contextMenu = $state<{ key: string; x: number; y: number } | undefined>(undefined);
   let menuTile = $derived(
@@ -31,23 +41,37 @@
   );
 
   function openContextMenu(event: MouseEvent, tile: RailTile): void {
-    if (!onCloseWorkspace) return;
     event.preventDefault();
     contextMenu = {
       key: tile.key,
-      x: Math.min(event.clientX, window.innerWidth - 216),
-      y: Math.min(event.clientY, window.innerHeight - 96),
+      x: Math.min(event.clientX, window.innerWidth - contextMenuWidth),
+      y: Math.max(0, Math.min(event.clientY, window.innerHeight - contextMenuMaxHeight)),
     };
+  }
+
+  function chosenColor(tile: RailTile): string | undefined {
+    return workspaceColors[workspaceColorScope(tile.serverId, tile.workspace.id)];
+  }
+
+  function tileColor(tile: RailTile): string {
+    return chosenColor(tile) ?? defaultWorkspaceColor(tile.workspace.id);
+  }
+
+  function closeMenuUnlessPickingColor(event: MouseEvent): void {
+    if (event.target instanceof Element && event.target.closest(".custom-color")) return;
+    contextMenu = undefined;
   }
 </script>
 
-<svelte:window onclick={() => contextMenu = undefined} onkeydown={(event) => event.key === "Escape" && (contextMenu = undefined)} />
+<svelte:window onclick={closeMenuUnlessPickingColor} onkeydown={(event) => event.key === "Escape" && (contextMenu = undefined)} />
 
 {#snippet workspaceTile(tile: RailTile)}
+  {@const color = tileColor(tile)}
   <button
     type="button"
     class="workspace-tile {tile.serverId === selectedServerId && tile.workspace.id === selectedWorkspaceId ? 'selected' : ''}"
-    style="background: {workspaceColor(tile.workspace.id)}"
+    style:background={color}
+    style:color={readableTextColor(color)}
     title={`${tile.workspace.name}${tile.workspace.kind === "runner" ? " (runner)" : ""} - ${tile.serverLabel}`}
     onclick={() => onSelectWorkspace(tile.serverId, tile.workspace.id)}
     oncontextmenu={(event) => openContextMenu(event, tile)}
@@ -85,18 +109,50 @@
   <button type="button" class="add-workspace" aria-label="Add workspace" onclick={onAddWorkspace}>+</button>
 </div>
 
-{#if contextMenu && menuTile && onCloseWorkspace}
+{#if contextMenu && menuTile}
   {@const tile = menuTile}
+  {@const chosen = chosenColor(tile)}
   <div class="context-menu" role="menu" tabindex="-1" style={`left: ${contextMenu.x}px; top: ${contextMenu.y}px`}>
-    <button
-      type="button"
-      role="menuitem"
-      class="destructive"
-      disabled={tile.closeBlocker !== undefined}
-      onclick={() => { onCloseWorkspace(tile.serverId, tile.workspace.id); contextMenu = undefined; }}
-    >Close workspace</button>
-    {#if tile.closeBlocker}
-      <p class="context-menu-hint">{tile.closeBlocker}</p>
+    <div class="swatches" role="group" aria-label="Workspace color">
+      {#each colorPalette as color (color)}
+        <button
+          type="button"
+          role="menuitemradio"
+          class="swatch"
+          aria-checked={chosen?.toLowerCase() === color.toLowerCase()}
+          aria-label={`Use ${color} for ${tile.workspace.name}`}
+          style:background={color}
+          onclick={() => onChangeWorkspaceColor(tile.serverId, tile.workspace.id, color)}
+        ></button>
+      {/each}
+    </div>
+    <label class="custom-color">
+      Custom color
+      <input
+        type="color"
+        value={tileColor(tile)}
+        oninput={(event) => onChangeWorkspaceColor(tile.serverId, tile.workspace.id, event.currentTarget.value)}
+      />
+    </label>
+    {#if chosen}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => onChangeWorkspaceColor(tile.serverId, tile.workspace.id, undefined)}
+      >Reset color</button>
+    {/if}
+    {#if onCloseWorkspace}
+      <div class="menu-divider" role="separator"></div>
+      <button
+        type="button"
+        role="menuitem"
+        class="destructive"
+        disabled={tile.closeBlocker !== undefined}
+        onclick={() => { onCloseWorkspace(tile.serverId, tile.workspace.id); contextMenu = undefined; }}
+      >Close workspace</button>
+      {#if tile.closeBlocker}
+        <p class="context-menu-hint">{tile.closeBlocker}</p>
+      {/if}
     {/if}
   </div>
 {/if}
@@ -123,7 +179,6 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #fff;
     font-size: 0.9rem;
     font-weight: 600;
     position: relative;
@@ -256,6 +311,54 @@
   .context-menu button:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+
+  .swatches {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 4px;
+    padding: var(--sp-2);
+  }
+
+  .context-menu .swatch {
+    aspect-ratio: 1;
+    padding: 0;
+    border-radius: 4px;
+  }
+
+  .context-menu .swatch[aria-checked="true"],
+  .context-menu .swatch:focus-visible {
+    outline: 2px solid var(--fg);
+    outline-offset: 1px;
+  }
+
+  .custom-color {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: 2px;
+    cursor: pointer;
+  }
+
+  .custom-color:hover,
+  .custom-color:focus-within {
+    background: var(--bg);
+  }
+
+  .custom-color input {
+    width: 28px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .menu-divider {
+    height: 1px;
+    margin: var(--sp-1) 0;
+    background: var(--border);
   }
 
   .context-menu-hint {
