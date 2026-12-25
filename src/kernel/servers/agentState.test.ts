@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentState } from "../../registry/types";
-import { AGENT_ACTIVE_STALE_MS, AGENT_STATE_TTL_MS, AGENT_WAITING_STALE_MS, isAgentStateData, isAgentStateStale, reduceAgentState, sweepAgentStates } from "./agentState";
+import { AGENT_ACTIVE_STALE_MS, AGENT_STATE_TTL_MS, AGENT_WAITING_STALE_MS, isAgentStateData, isAgentStateStale, parseAgentStateData, reduceAgentState, sweepAgentStates } from "./agentState";
 
 function event(name: string, at: number, extra: Record<string, unknown> = {}) {
   return { agent: "claude-code", event: name, at, ...extra } as never;
@@ -32,7 +32,57 @@ describe("isAgentStateData", () => {
   });
 });
 
+describe("parseAgentStateData", () => {
+  const withIdentity = {
+    agent: "opencode",
+    event: "PermissionDenied",
+    at: 1,
+    turnId: "turn_1",
+    permissionId: "per_1",
+    tmuxServer: "/tmp/tmux-1000/default,4242",
+    permissionDecision: "denied",
+  };
+
+  it("keeps the identity fields and the decision", () => {
+    expect(parseAgentStateData(withIdentity)).toEqual(withIdentity);
+    expect(parseAgentStateData({ ...withIdentity, permissionDecision: "approved" })?.permissionDecision).toBe("approved");
+  });
+
+  it("reads a report from hooks that predate the identity fields", () => {
+    const report = { agent: "claude-code", event: "PreToolUse", at: 1, pane: "%3", tool: "Bash", toolUseId: "call-1" };
+
+    expect(parseAgentStateData(report)).toEqual(report);
+  });
+
+  it.each(["turnId", "permissionId", "tmuxServer", "permissionDecision"])("drops only a malformed %s", (field) => {
+    for (const malformed of ["", 7, null, {}]) {
+      expect(parseAgentStateData({ ...withIdentity, [field]: malformed })).toEqual({ ...withIdentity, [field]: undefined });
+    }
+  });
+
+  it("does not read an unknown decision as an approval", () => {
+    expect(parseAgentStateData({ ...withIdentity, permissionDecision: "allow" })?.permissionDecision).toBeUndefined();
+  });
+
+  it("still rejects a report that was malformed before", () => {
+    expect(parseAgentStateData({ ...withIdentity, pane: 3 })).toBeUndefined();
+    expect(parseAgentStateData({ ...withIdentity, agent: "" })).toBeUndefined();
+  });
+});
+
 describe("reduceAgentState", () => {
+  it("records the tmux server beside the pane", () => {
+    expect(reduce(undefined, "Stop", 10, { pane: "%3", tmuxServer: "/tmp/a,1" })).toMatchObject({ pane: "%3", tmuxServer: "/tmp/a,1" });
+  });
+
+  it("changes no activity because a report carries a decision", () => {
+    const waiting = reduce(undefined, "PermissionRequest", 10, { tool: "Bash" });
+    for (const [name, permissionDecision] of [["PermissionDenied", "denied"], ["PreToolUse", "approved"]] as const) {
+      expect(reduce(waiting, name, 20, { permissionDecision, permissionId: "per_1" })?.activity).toBe(reduce(waiting, name, 20)?.activity);
+    }
+  });
+
+
   it("starts idle and records the reporting pane", () => {
     const state = reduce(undefined, "SessionStart", 10, { pane: "%3", cwd: "/repo" });
 

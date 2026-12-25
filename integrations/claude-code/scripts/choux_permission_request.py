@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from typing import Any
 
 
@@ -15,6 +16,7 @@ CONTENT_PREVIEW_LENGTH = 1_000
 MAX_DIFF_LENGTH = 24_000
 MIN_DIFF_LENGTH = 1_000
 MAX_EVENT_BYTES = 60_000
+MAX_IDENTIFIER_LENGTH = 512
 SCOPES = {
     "localSettings": " for this project",
     "projectSettings": " for this project",
@@ -73,7 +75,7 @@ def diff_preview(value: str, limit: int) -> str:
 
 
 def event_bytes(question: dict[str, Any]) -> int:
-    return len(json.dumps(question, ensure_ascii=False).encode("utf-8"))
+    return len(json.dumps(question, ensure_ascii=False).encode("utf-8", "surrogatepass"))
 
 
 def file_change_details(tool_name: object, details: object) -> list[str] | None:
@@ -150,14 +152,27 @@ def suggested_options(request: dict[str, Any]) -> tuple[list[dict[str, Any]], di
     return options, updates
 
 
-def origin_for(request: dict[str, Any]) -> dict[str, Any]:
+def identifier(value: object) -> str | None:
+    usable = isinstance(value, str) and 0 < len(value) <= MAX_IDENTIFIER_LENGTH and value.isprintable()
+    return value if usable else None
+
+
+def tmux_server() -> str | None:
+    socket_and_pid = re.fullmatch(r"(.+,[0-9]+),[^,]*", os.environ.get("TMUX", ""))
+    return None if socket_and_pid is None else identifier(socket_and_pid[1])
+
+
+def origin_for(request: dict[str, Any], asked_at: int) -> dict[str, Any]:
     """Lets Choux withdraw the question when this same Claude Code run reports this
     exact tool call settled - the request was answered in its IDE dialog instead."""
-    origin: dict[str, Any] = {"agent": "claude-code"}
+    origin: dict[str, Any] = {"agent": "claude-code", "at": asked_at}
     for key, value in (
         ("agentSessionId", request.get("session_id")),
         ("tool", request.get("tool_name")),
         ("toolUseId", request.get("tool_use_id")),
+        ("turnId", identifier(request.get("prompt_id"))),
+        ("pane", identifier(os.environ.get("TMUX_PANE"))),
+        ("tmuxServer", tmux_server()),
     ):
         if isinstance(value, str) and value:
             origin[key] = value
@@ -233,12 +248,15 @@ def fetch_question(tool_input: dict[str, Any], suggestions: list[dict[str, Any]]
 
 
 def diff_question(title: str, message: str, path: str, before: object, after: object, badges: list[str], suggestions: list[dict[str, Any]]) -> dict[str, Any]:
-    before_text = before if isinstance(before, str) else ""
-    after_text = after if isinstance(after, str) else ""
-    block: dict[str, Any] = {"kind": "diff", "path": path}
+    block: dict[str, Any] = {
+        "kind": "diff",
+        "path": path,
+        "before": before if isinstance(before, str) else "",
+        "after": after if isinstance(after, str) else "",
+    }
     if badges:
         block["badges"] = badges
-    question = {
+    return {
         "type": "choux.question",
         "data": {
             "title": title,
@@ -247,14 +265,20 @@ def diff_question(title: str, message: str, path: str, before: object, after: ob
             "blocks": [block],
         },
     }
+
+
+def fit_diffs(question: dict[str, Any]) -> None:
+    diffs = [(block, block["before"], block["after"]) for block in question["data"].get("blocks", []) if block["kind"] == "diff"]
+    if not diffs:
+        return
     limit = MAX_DIFF_LENGTH
-    block["before"] = diff_preview(before_text, limit)
-    block["after"] = diff_preview(after_text, limit)
-    while limit > MIN_DIFF_LENGTH and event_bytes(question) > MAX_EVENT_BYTES:
+    while True:
+        for block, before, after in diffs:
+            block["before"] = diff_preview(before, limit)
+            block["after"] = diff_preview(after, limit)
+        if limit <= MIN_DIFF_LENGTH or event_bytes(question) <= MAX_EVENT_BYTES:
+            return
         limit //= 2
-        block["before"] = diff_preview(before_text, limit)
-        block["after"] = diff_preview(after_text, limit)
-    return question
 
 
 def edit_question(tool_input: dict[str, Any], description: str | None, suggestions: list[dict[str, Any]]) -> dict[str, Any]:
@@ -398,7 +422,7 @@ def generic_question(tool_name: object, description: str | None, details: object
     }
 
 
-def question_for(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], tuple[str, dict[str, str]] | None]:
+def question_for(request: dict[str, Any], asked_at: int) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], tuple[str, dict[str, str]] | None]:
     tool_name = request.get("tool_name")
     tool_input = request.get("tool_input")
     raw_description = tool_input.get("description") if isinstance(tool_input, dict) else None
@@ -416,7 +440,7 @@ def question_for(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, lis
         if asked is None:
             normal_flow()
         question, text, labels = asked
-        question["data"]["origin"] = origin_for(request)
+        question["data"]["origin"] = origin_for(request, asked_at)
         return question, {}, (text, labels)
     if not isinstance(tool_input, dict):
         question = generic_question(tool_name, description, details, suggestions)
@@ -433,7 +457,8 @@ def question_for(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, lis
     else:
         served = mcp_question(tool_name, tool_input, description, request.get("cwd"), suggestions) if isinstance(tool_name, str) and tool_name.startswith("mcp__") else None
         question = served if served is not None else generic_question(tool_name, description, details, suggestions)
-    question["data"]["origin"] = origin_for(request)
+    question["data"]["origin"] = origin_for(request, asked_at)
+    fit_diffs(question)
     return question, updates, None
 
 
@@ -462,6 +487,7 @@ def allow_decision(updates: list[dict[str, Any]] | None) -> dict[str, Any]:
 
 
 def main() -> None:
+    asked_at = int(time.time() * 1000)
     endpoint = event_endpoint()
     if not endpoint:
         normal_flow()
@@ -471,7 +497,7 @@ def main() -> None:
         normal_flow()
     if not isinstance(request, dict):
         normal_flow()
-    question, updates, ask = question_for(request)
+    question, updates, ask = question_for(request, asked_at)
     try:
         result = subprocess.run(
             ["ptys", "event", "--request", "--timeout", str(DEFAULT_TIMEOUT_SECONDS), json.dumps(question, ensure_ascii=False)],

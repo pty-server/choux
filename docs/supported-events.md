@@ -56,10 +56,24 @@ must stop waiting, and the sending process cannot always say so itself.
 Send `origin` with the question to let Choux resolve that:
 
 ```json
-{ "agent": "claude-code", "agentSessionId": "0f3c…", "tool": "Write", "toolUseId": "toolu_01ABC…" }
+{
+  "agent": "opencode",
+  "agentSessionId": "ses_01ABC",
+  "tool": "Bash",
+  "toolUseId": "call_01ABC",
+  "permissionId": "per_01ABC",
+  "pane": "%3",
+  "tmuxServer": "/tmp/tmux-1000/default,302401",
+  "at": 1785510777123
+}
 ```
 
-`agent` is required, the rest optional. A question is withdrawn - answered with
+`agent` is required, the rest optional. [Identity fields](#identity-fields)
+describes each one and which agent supplies it. A field Choux cannot use, such as
+a number where text belongs, is dropped on its own and the question is still
+shown.
+
+A question is withdrawn - answered with
 `{ "cancelled": true }` - when a `choux.agent.state` event from the same
 `agentSessionId` either
 
@@ -75,11 +89,13 @@ delivery is unknown. Ptys accepts whichever reply reaches it first.
 Nothing else withdraws a question. An agent asking about several tool calls at
 once keeps every one of them queued, and each is answered in turn; a report that
 the run merely moved on is not treated as an answer, because the run may be
-starting the next of those calls. Questions without an `origin`, without a
+starting the next of those calls. `turnId`, `permissionId`, `pane`, `tmuxServer`
+and `at` are recorded with the question and withdraw nothing at present.
+Questions without an `origin`, without a
 `toolUseId`, and those from other agent runs, survive until answered or expired.
 
-An agent whose permission request carries no tool-call identifier - Codex's does
-not - should still send `agentSessionId`, and must not invent a `toolUseId`: an
+An agent whose permission request carries no tool-call identifier - neither
+Codex's nor Claude Code's documented payload does - should still send `agentSessionId`, and must not invent a `toolUseId`: an
 identifier that matches no real tool call withdraws nothing, and one guessed from
 a tool name withdraws the wrong question. The run-end rule then does the work,
 which is enough for an agent that asks about one call at a time.
@@ -175,10 +191,12 @@ reporting hook is safe to run when Choux is closed.
   "event": "PreToolUse",
   "at": 1785510777123,
   "pane": "%3",
+  "tmuxServer": "/tmp/tmux-1000/default,302401",
   "pid": 302457,
   "cwd": "/home/you/project",
   "agentSessionId": "0f3c…",
   "tool": "Bash",
+  "turnId": "550e8400-e29b-41d4-a716-446655440000",
   "toolUseId": "toolu_01ABC…",
   "detail": "npm test",
   "message": "Claude needs your permission to use Bash"
@@ -192,7 +210,11 @@ older than the state Choux already holds is dropped.
 `pane` is the tmux pane id (`$TMUX_PANE`). One Ptys session hosting a tmux
 client covers every window in that client, so without a pane Choux can only
 attribute the state to the whole session. Pass it whenever the reporter knows
-it.
+it, together with `tmuxServer`: two tmux servers can both have a pane `%3`.
+
+`turnId`, `permissionId`, `tmuxServer` and `permissionDecision` are described
+under [Identity fields](#identity-fields). Choux drops a value it cannot use and
+keeps the report. A wrong type in any other field drops the whole report.
 
 Choux understands these `event` names and ignores any other. They are hook names
 Claude Code and Codex share; an agent with a different lifecycle should map onto
@@ -223,3 +245,80 @@ session exits, so an agent that is killed without reporting `SessionEnd` still
 disappears.
 
 `ptys` supplies `sessionId`; sending your own is an error.
+
+### Reporting a permission reply
+
+When the agent learns that its own permission request was answered, report it
+with one of these event names and add `permissionDecision`:
+
+| Reply | `event` | `permissionDecision` |
+| --- | --- | --- |
+| Approved | `PreToolUse` with the tool that now runs, or `PostToolUse` for a subagent tool that was already counted | `approved` |
+| Denied | `PermissionDenied` | `denied` |
+
+Those are the only two values. Leave the field out when the reply is anything
+else, or when an event only suggests an approval - a tool that starts running
+says nothing about who allowed it. Do not invent an event name for the reply: a
+Choux that does not know the name ignores the event.
+
+`PermissionDenied` is not a state of its own. It withdraws the question for the
+same `toolUseId`, and leaves the status as it was until the next event.
+
+## Identity fields
+
+These optional fields say which turn, request, pane and moment an event belongs
+to. They mean the same on a question's `origin` and on `choux.agent.state` data,
+where every field sits at the top level.
+
+| Field | Meaning |
+| --- | --- |
+| `agentSessionId` | The agent's own session or run ID |
+| `turnId` | The agent's ID for the turn, or for the user prompt that started it |
+| `toolUseId` | The agent's ID for one tool call |
+| `permissionId` | The agent's own ID for one permission request. It is neither the `requestId` Ptys gives the question nor a `toolUseId` |
+| `pane` | The tmux pane ID, from `$TMUX_PANE` |
+| `tmuxServer` | The tmux server that owns `pane`, as `<socket path>,<server pid>` |
+| `at` | Epoch milliseconds when the sender saw the event. Required on `choux.agent.state`, optional on `origin` |
+
+Copy an ID exactly as the agent gives it, and leave out any the agent does not
+supply. Never derive one from a tool name, a message ID or the time. The bundled
+integrations also leave out a `turnId`, `permissionId` or `tmuxServer` longer
+than 512 characters.
+
+### Which agent supplies which ID
+
+| | Claude Code | Codex | OpenCode 1.x |
+| --- | --- | --- | --- |
+| `agentSessionId` | `session_id` | `session_id` | `sessionID` |
+| `turnId` | `prompt_id`, absent until the first prompt | `turn_id`, absent on `SessionStart` and `SessionEnd` | Not supplied. The `messageID` on a permission is one assistant message, not a turn |
+| `toolUseId` on tool events | `tool_use_id` | `tool_use_id` | `callID` |
+| `toolUseId` on a permission request | Not in the documented payload. Passed on if a payload has it | Not supplied | `callID`, only when a tool call asked |
+| `permissionId` | Not supplied | Not supplied | `id` when asked, `requestID` or the older `permissionID` when answered |
+| `permissionDecision` | Not reported | Not reported | From the reply: `once` and `always` are `approved`, `reject` is `denied` |
+
+The bundled integrations take `pane`, `tmuxServer` and `at` from their own
+environment and clock for all three agents.
+
+### `tmuxServer`
+
+tmux sets `$TMUX` to `<socket path>,<server pid>,<session index>`. Drop the
+session index and send the rest unchanged. Split from the right, because a socket
+path may contain a comma. Do not resolve symlinks: tmux reports the path as the
+server was started with it, and the value equals the output of
+
+```bash
+tmux display-message -p '#{socket_path},#{pid}'
+```
+
+Run that command with `tmux -u` or a UTF-8 locale. In another locale tmux prints
+`_` for each non-ASCII character of the path, while `$TMUX` keeps it. Leave
+`tmuxServer` out when `$TMUX` is unset or has another form.
+
+### `at`
+
+`at` is the wall clock of the machine and process that send the event, read when
+the event is seen and before any lookup or network call. Values are comparable
+only between events from the same source, for example a question and a later
+`Stop` from the same agent run. The agent may be on another machine, so a client
+must not compare `at` with its own clock or with the time it received the event.
+A wall clock can be set back, and two events can carry the same value.

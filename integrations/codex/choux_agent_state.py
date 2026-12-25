@@ -4,6 +4,7 @@
 import http.client
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 
 TIMEOUT_SECONDS = 0.5
 DETAIL_LENGTH = 256
+MAX_IDENTIFIER_LENGTH = 512
 
 class DeliveryFailed(Exception):
     pass
@@ -123,6 +125,16 @@ def message_for(request: dict[str, Any]) -> str | None:
     return f"Codex needs your approval to use {tool}" if isinstance(tool, str) and tool else "Codex needs your approval"
 
 
+def identifier(value: object) -> str | None:
+    usable = isinstance(value, str) and 0 < len(value) <= MAX_IDENTIFIER_LENGTH and value.isprintable()
+    return value if usable else None
+
+
+def tmux_server() -> str | None:
+    socket_and_pid = re.fullmatch(r"(.+,[0-9]+),[^,]*", os.environ.get("TMUX", ""))
+    return None if socket_and_pid is None else identifier(socket_and_pid[1])
+
+
 def state_for(request: dict[str, Any]) -> dict[str, Any]:
     data: dict[str, Any] = {
         "agent": "codex",
@@ -131,8 +143,10 @@ def state_for(request: dict[str, Any]) -> dict[str, Any]:
     }
     for key, value in (
         ("pane", os.environ.get("TMUX_PANE")),
+        ("tmuxServer", tmux_server()),
         ("cwd", request.get("cwd")),
         ("agentSessionId", request.get("session_id")),
+        ("turnId", identifier(request.get("turn_id"))),
         ("tool", request.get("tool_name")),
         ("toolUseId", request.get("tool_use_id")),
         ("detail", detail_for(request.get("tool_input"))),

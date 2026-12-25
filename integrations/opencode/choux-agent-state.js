@@ -1,6 +1,9 @@
 const POST_TIMEOUT_MS = 500;
 const DETAIL_LENGTH = 256;
 const TMUX_ENDPOINT_TTL_MS = 30_000;
+const MAX_IDENTIFIER_LENGTH = 512;
+const MAX_TRACKED_REQUESTS = 256;
+const PERMISSION_DECISIONS = { once: "approved", always: "approved", reject: "denied" };
 
 const TOOL_NAMES = {
   bash: "Bash",
@@ -36,6 +39,20 @@ const DETAIL_KEYS = {
 
 function toolNameFor(tool) {
   return typeof tool === "string" && tool ? TOOL_NAMES[tool] ?? tool : undefined;
+}
+
+function identifier(value) {
+  const usable = typeof value === "string" && value.length > 0 && value.length <= MAX_IDENTIFIER_LENGTH;
+  return usable ? value : undefined;
+}
+
+function toolCallId(request) {
+  const callId = request.tool?.callID ?? request.callID;
+  return typeof callId === "string" && callId ? callId : undefined;
+}
+
+function tmuxServer() {
+  return identifier(/^(.+,[0-9]+),[^,]*$/.exec(process.env.TMUX ?? "")?.[1]);
 }
 
 function clipped(value) {
@@ -120,32 +137,42 @@ export const ChouxAgentState = async ({ directory }) => {
       at: Date.now(),
       pid: process.pid,
       pane: process.env.TMUX_PANE,
+      tmuxServer: tmuxServer(),
       cwd: directory,
       ...state,
     }).catch(() => undefined);
   };
 
+  const track = (permissionId, request) => {
+    if (permissionId === undefined) return;
+    asked.delete(permissionId);
+    asked.set(permissionId, request);
+    if (asked.size > MAX_TRACKED_REQUESTS) asked.delete(asked.keys().next().value);
+  };
+
   const permissionAsked = (request) => {
+    const permissionId = identifier(request.id);
     const tool = toolNameFor(request.permission ?? request.type);
-    const callId = request.tool?.callID ?? request.callID;
+    const callId = toolCallId(request);
     const patterns = Array.isArray(request.patterns) ? request.patterns : [request.pattern];
     const detail = clipped(request.title) ?? detailFor(tool, request.metadata) ?? clipped(patterns[0]);
-    if (typeof callId === "string" && callId) {
-      asked.set(request.id, { callId, sessionId: request.sessionID, tool, detail });
-    }
-    report({ event: "PermissionRequest", agentSessionId: request.sessionID, toolUseId: callId, tool, detail });
+    track(permissionId, { callId, sessionId: request.sessionID, tool, detail });
+    report({ event: "PermissionRequest", agentSessionId: request.sessionID, permissionId, toolUseId: callId, tool, detail });
   };
 
   /** Answered in OpenCode's own dialog instead of ours - report the tool call settled
    * so Choux withdraws the question it still has open for it. */
   const permissionReplied = (properties) => {
-    const requestId = properties.requestID ?? properties.permissionID;
-    const request = asked.get(requestId);
-    asked.delete(requestId);
-    const rejected = (properties.reply ?? properties.response) === "reject";
+    const permissionId = identifier(properties.requestID ?? properties.permissionID);
+    const request = asked.get(permissionId);
+    asked.delete(permissionId);
+    const permissionDecision = PERMISSION_DECISIONS[properties.reply ?? properties.response];
+    const rejected = permissionDecision === "denied";
     report({
       event: rejected ? "PermissionDenied" : resumedEvent(request),
       agentSessionId: properties.sessionID,
+      permissionId,
+      permissionDecision,
       toolUseId: request?.callId,
       ...(rejected ? {} : { tool: request?.tool, detail: request?.detail }),
     });
@@ -153,8 +180,8 @@ export const ChouxAgentState = async ({ directory }) => {
 
   /** A run can end with a request never answered - drop what was tracked for it. */
   const sessionEnded = (sessionId, event) => {
-    for (const [requestId, request] of asked) {
-      if (request.sessionId === sessionId) asked.delete(requestId);
+    for (const [permissionId, request] of asked) {
+      if (request.sessionId === sessionId) asked.delete(permissionId);
     }
     report({ event, agentSessionId: sessionId });
   };

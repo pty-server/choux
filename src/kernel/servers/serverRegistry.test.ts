@@ -571,6 +571,53 @@ describe("server registry event stream", () => {
     ]);
   });
 
+  it("stores the identity fields without letting them settle a question", async () => {
+    const sockets: MockEventSocket[] = [];
+    const registry = createServerRegistry({
+      createClient: () => clientWith({ sessions: [{ id: "session-1", name: "Agent" }] }),
+      createEventSocket: () => {
+        const socket = new MockEventSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      pollIntervalMs: 1000,
+    });
+    const conn = await registry.addServer({ url: "http://one.test", token: "one", label: "Local" });
+    await settle();
+    const socket = sockets[0];
+    if (!socket) throw new Error("Expected an event socket");
+    socket.readyState = 1;
+    const identity = { agent: "opencode", agentSessionId: "ses_1", permissionId: "per_1", pane: "%3", tmuxServer: "/tmp/a,1" };
+    const question = (requestId: string, origin: Record<string, unknown>): { data: string } => ({
+      data: JSON.stringify({
+        t: "event",
+        requestId,
+        ttl: 0,
+        event: { sessionId: "session-1", type: "choux.question", data: { message: "Run?", options: [{ id: "allow", label: "Allow" }], origin } },
+      }),
+    });
+
+    socket.onmessage?.(question("request-1", { ...identity, at: 5 }));
+    socket.onmessage?.(question("request-2", { ...identity, permissionId: 7, at: "5" }));
+    socket.onmessage?.({
+      data: JSON.stringify({
+        t: "event",
+        event: {
+          sessionId: "session-1",
+          type: "choux.agent.state",
+          data: { ...identity, event: "PreToolUse", at: Date.now(), permissionDecision: "approved" },
+        },
+      }),
+    });
+
+    expect(registry.pendingQuestions.map((pending) => pending.origin)).toEqual([
+      { ...identity, at: 5 },
+      { ...identity, permissionId: undefined, at: undefined },
+    ]);
+    expect(socket.sent).toEqual([]);
+    expect(Object.values(registry.get(conn.config.id)?.agentStates ?? {})).toMatchObject([{ pane: "%3", tmuxServer: "/tmp/a,1" }]);
+  });
+
   it("keeps a queued question when the same agent run starts its next tool call", async () => {
     const sockets: MockEventSocket[] = [];
     const registry = createServerRegistry({

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PERMISSION_SCRIPT = join(here, "scripts", "choux_permission_request.py");
+const STATE_SCRIPT = join(here, "scripts", "choux_agent_state.py");
 
 const PTYS_MAX_BODY_BYTES = 65536;
 const ENDPOINT = "http://127.0.0.1:1/v1/events";
@@ -18,11 +20,18 @@ beforeEach(() => {
   workDir = mkdtempSync(join(tmpdir(), "choux-claude-code-"));
   binDir = join(workDir, "bin");
   mkdirSync(binDir);
+  isolateFromRealTmux();
 });
 
 afterEach(() => {
   rmSync(workDir, { recursive: true, force: true });
 });
+
+function isolateFromRealTmux() {
+  const path = join(binDir, "tmux");
+  writeFileSync(path, "#!/bin/sh\nexit 1\n");
+  chmodSync(path, 0o755);
+}
 
 function fakePtys() {
   const path = join(binDir, "ptys");
@@ -37,14 +46,15 @@ process.stdout.write('{"answer":"allow"}');
   chmodSync(path, 0o755);
 }
 
-function run(input) {
+function run(input, env = {}, script = PERMISSION_SCRIPT) {
   return new Promise((resolve) => {
-    const child = spawn("python3", [PERMISSION_SCRIPT], {
+    const child = spawn("python3", [script], {
       env: {
         PATH: `${binDir}:/usr/bin:/bin`,
         HOME: workDir,
         PYTHONDONTWRITEBYTECODE: "1",
         PTYS_EVENT_ENDPOINT: ENDPOINT,
+        ...env,
       },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -137,5 +147,130 @@ describe("choux_permission_request.py diff sizing", () => {
     const [block] = emitted().question.data.blocks;
 
     expect(block.after.length).toBeGreaterThan(20000);
+  });
+});
+
+const TMUX_ENV = { TMUX: "/tmp/choux-test/default,4242,0", TMUX_PANE: "%3" };
+
+const bashRequest = {
+  session_id: "claude-session-1",
+  hook_event_name: "PermissionRequest",
+  cwd: "/workspace",
+  tool_name: "Bash",
+  tool_input: { command: "npm test" },
+};
+
+describe("choux_permission_request.py origin", () => {
+  beforeEach(fakePtys);
+
+  async function originOf(request, env) {
+    const { code, stdout } = await run(JSON.stringify(request), env);
+    expect(code).toBe(0);
+    expect(JSON.parse(stdout).hookSpecificOutput.decision).toEqual({ behavior: "allow" });
+    return emitted().question.data.origin;
+  }
+
+  it("names the prompt, pane and tmux server", async () => {
+    const before = Date.now();
+    const origin = await originOf({ ...bashRequest, prompt_id: "prompt-1" }, TMUX_ENV);
+
+    expect(origin).toEqual({
+      agent: "claude-code",
+      agentSessionId: "claude-session-1",
+      tool: "Bash",
+      turnId: "prompt-1",
+      pane: "%3",
+      tmuxServer: "/tmp/choux-test/default,4242",
+      at: expect.any(Number),
+    });
+    expect(origin.at).toBeGreaterThanOrEqual(before);
+    expect(origin.at).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("claims nothing the payload and environment do not carry", async () => {
+    expect(await originOf(bashRequest)).toEqual({
+      agent: "claude-code",
+      agentSessionId: "claude-session-1",
+      tool: "Bash",
+      at: expect.any(Number),
+    });
+  });
+
+  it("still passes on a tool call ID if a payload has one", async () => {
+    expect((await originOf({ ...bashRequest, tool_use_id: "toolu_1" })).toolUseId).toBe("toolu_1");
+  });
+
+  it.each([
+    ["/tmp/a,b/tmux,4242,7", "/tmp/a,b/tmux,4242"],
+    ["/tmp/tmux,4242", undefined],
+    ["garbage", undefined],
+    [",4242,0", undefined],
+    ["/tmp/tmux,pid,0", undefined],
+  ])("reads the tmux server out of %s", async (tmux, expected) => {
+    expect((await originOf(bashRequest, { TMUX: tmux })).tmuxServer).toBe(expected);
+  });
+
+  it.each([[7], [null], [{}], [""], ["x".repeat(5000)], ["\ud800"], ["a\nb"]])("drops an odd prompt ID instead of the question", async (promptId) => {
+    expect(await originOf({ ...bashRequest, prompt_id: promptId })).not.toHaveProperty("turnId");
+  });
+
+  it("attributes a multiple-choice question too", async () => {
+    await run(JSON.stringify({
+      ...bashRequest,
+      prompt_id: "prompt-1",
+      tool_name: "AskUserQuestion",
+      tool_input: { questions: [{ question: "Which?", options: [{ label: "A" }, { label: "B" }] }] },
+    }), TMUX_ENV);
+
+    expect(emitted().question.data.origin).toMatchObject({ tool: "AskUserQuestion", turnId: "prompt-1", pane: "%3" });
+  });
+
+  it("counts the origin when it sizes a diff", async () => {
+    const side = "é".repeat(14000);
+    const request = { ...JSON.parse(editRequest(side, side)), session_id: "s".repeat(6000), prompt_id: "prompt-1" };
+    await run(JSON.stringify(request), TMUX_ENV);
+    const { payload, question } = emitted();
+
+    expect(Buffer.byteLength(payload, "utf8")).toBeLessThanOrEqual(60000);
+    expect(question.data.origin).toMatchObject({ turnId: "prompt-1", tmuxServer: "/tmp/choux-test/default,4242" });
+  });
+});
+
+describe("choux_agent_state.py", () => {
+  async function report(request, env = {}) {
+    const received = [];
+    const server = createServer((incoming, response) => {
+      let body = "";
+      incoming.on("data", (chunk) => { body += chunk; });
+      incoming.on("end", () => {
+        received.push(JSON.parse(body).data);
+        response.writeHead(202).end("{}");
+      });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const result = await run(JSON.stringify(request), { PTYS_EVENT_ENDPOINT: `http://127.0.0.1:${server.address().port}/v1/events`, ...env }, STATE_SCRIPT);
+    await new Promise((resolve) => server.close(resolve));
+    expect(result).toEqual({ code: 0, stdout: "" });
+    return received[0];
+  }
+
+  it.each(["PermissionRequest", "Stop"])("names the same prompt and tmux server on %s", async (name) => {
+    expect(await report({ ...bashRequest, hook_event_name: name, prompt_id: "prompt-1" }, TMUX_ENV)).toMatchObject({
+      event: name,
+      turnId: "prompt-1",
+      pane: "%3",
+      tmuxServer: "/tmp/choux-test/default,4242",
+    });
+  });
+
+  it("reports without identity when there is none, or it is odd", async () => {
+    for (const promptId of [undefined, 7, "x".repeat(5000)]) {
+      const data = await report({ ...bashRequest, prompt_id: promptId }, { TMUX: "garbage" });
+
+      expect(data.event).toBe("PermissionRequest");
+      expect(data).not.toHaveProperty("turnId");
+      expect(data).not.toHaveProperty("tmuxServer");
+      expect(data).not.toHaveProperty("pane");
+    }
   });
 });

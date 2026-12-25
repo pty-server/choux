@@ -4,6 +4,7 @@
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -17,6 +18,7 @@ MAX_FIELD_LENGTH = 500
 MAX_DIFF_LENGTH = 24_000
 MIN_DIFF_LENGTH = 1_000
 MAX_EVENT_BYTES = 60_000
+MAX_IDENTIFIER_LENGTH = 512
 
 # Codex sends the canonical payload name, not the matcher alias: `apply_patch` rather
 # than Write/Edit, `spawn_agent` rather than Agent.
@@ -85,7 +87,7 @@ def clipped(value: str, limit: int = MAX_BLOCK_LENGTH) -> str:
 
 
 def event_bytes(prepared: dict[str, Any]) -> int:
-    return len(json.dumps(prepared, ensure_ascii=False).encode("utf-8"))
+    return len(json.dumps(prepared, ensure_ascii=False).encode("utf-8", "surrogatepass"))
 
 
 def allow_option() -> dict[str, Any]:
@@ -230,11 +232,11 @@ def fitted(prepared: dict[str, Any]) -> dict[str, Any]:
 
 def patch_question(patch: str) -> dict[str, Any]:
     blocks = patch_blocks(patch)
-    return fitted(question(
+    return question(
         "Apply a patch",
         "Codex wants to change files.",
         blocks or [{"kind": "command", "command": clipped(patch), "badges": ["patch"]}],
-    ))
+    )
 
 
 def listed_fields(tool_input: dict[str, Any]) -> list[dict[str, str]]:
@@ -258,20 +260,33 @@ def generic_question(tool_name: object, tool_input: object) -> dict[str, Any]:
     return question(title, "\n".join([message, "", "Request:", clipped(detail)]), [])
 
 
-def origin_for(request: dict[str, Any]) -> dict[str, Any]:
+def identifier(value: object) -> str | None:
+    usable = isinstance(value, str) and 0 < len(value) <= MAX_IDENTIFIER_LENGTH and value.isprintable()
+    return value if usable else None
+
+
+def tmux_server() -> str | None:
+    socket_and_pid = re.fullmatch(r"(.+,[0-9]+),[^,]*", os.environ.get("TMUX", ""))
+    return None if socket_and_pid is None else identifier(socket_and_pid[1])
+
+
+def origin_for(request: dict[str, Any], asked_at: int) -> dict[str, Any]:
     """Codex's PermissionRequest carries no tool-use id, so none is invented here.
     The session id alone still lets Choux withdraw the question when the run ends."""
-    origin: dict[str, Any] = {"agent": "codex"}
+    origin: dict[str, Any] = {"agent": "codex", "at": asked_at}
     for key, value in (
         ("agentSessionId", request.get("session_id")),
         ("tool", request.get("tool_name")),
+        ("turnId", identifier(request.get("turn_id"))),
+        ("pane", identifier(os.environ.get("TMUX_PANE"))),
+        ("tmuxServer", tmux_server()),
     ):
         if isinstance(value, str) and value:
             origin[key] = value
     return origin
 
 
-def question_for(request: dict[str, Any]) -> dict[str, Any]:
+def question_for(request: dict[str, Any], asked_at: int) -> dict[str, Any]:
     tool_name = request.get("tool_name")
     tool_input = request.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
@@ -283,8 +298,8 @@ def question_for(request: dict[str, Any]) -> dict[str, Any]:
         built = command_question(command.strip())
     else:
         built = generic_question(tool_name, tool_input)
-    built["data"]["origin"] = origin_for(request)
-    return built
+    built["data"]["origin"] = origin_for(request, asked_at)
+    return fitted(built)
 
 
 def codex_decision(decision: dict[str, Any]) -> None:
@@ -318,6 +333,7 @@ def ask(payload: dict[str, Any], endpoint: str, timeout: int) -> subprocess.Comp
 
 
 def main() -> None:
+    asked_at = int(time.time() * 1000)
     candidates = endpoint_candidates()
     if not candidates:
         normal_flow()
@@ -327,7 +343,7 @@ def main() -> None:
         normal_flow()
     if not isinstance(request, dict):
         normal_flow()
-    payload = question_for(request)
+    payload = question_for(request, asked_at)
 
     # A dead endpoint fails fast, but the budget is shared so two attempts can never
     # outlast the hook timeout Codex is holding open for this process.

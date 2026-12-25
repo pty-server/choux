@@ -1,6 +1,7 @@
-import type { AgentState } from "../../registry/types";
+import type { AgentState, PermissionDecision, SourceIdentity } from "../../registry/types";
+import { sourceIdentity } from "./questionOrigin";
 
-export interface AgentStateData {
+interface ReportedAgentState {
   agent: string;
   event: string;
   at: number;
@@ -11,6 +12,10 @@ export interface AgentStateData {
   message?: string;
   agentSessionId?: string;
   toolUseId?: string;
+}
+
+export interface AgentStateData extends ReportedAgentState, SourceIdentity {
+  permissionDecision?: PermissionDecision;
 }
 
 export const AGENT_STATE_TTL_MS = 10 * 60_000;
@@ -27,7 +32,7 @@ function isOptionalString(value: unknown): boolean {
   return value === undefined || typeof value === "string";
 }
 
-export function isAgentStateData(value: unknown): value is AgentStateData {
+export function isAgentStateData(value: unknown): value is ReportedAgentState {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
   if (typeof record.agent !== "string" || record.agent.length === 0) return false;
@@ -40,6 +45,19 @@ export function isAgentStateData(value: unknown): value is AgentStateData {
     && isOptionalString(record.message)
     && isOptionalString(record.agentSessionId)
     && isOptionalString(record.toolUseId);
+}
+
+function permissionDecision(value: unknown): PermissionDecision | undefined {
+  return value === "approved" || value === "denied" ? value : undefined;
+}
+
+export function parseAgentStateData(value: unknown): AgentStateData | undefined {
+  if (!isAgentStateData(value)) return undefined;
+  return {
+    ...value,
+    ...sourceIdentity(value),
+    permissionDecision: permissionDecision((value as { permissionDecision?: unknown }).permissionDecision),
+  };
 }
 
 export function reduceAgentState(
@@ -56,6 +74,7 @@ export function reduceAgentState(
     activity: previous?.activity ?? "idle",
     sessionId,
     pane: data.pane,
+    tmuxServer: data.tmuxServer,
     cwd: data.cwd ?? previous?.cwd,
     tool: previous?.tool,
     detail: previous?.detail,

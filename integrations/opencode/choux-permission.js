@@ -1,6 +1,7 @@
 const DEFAULT_TIMEOUT_SECONDS = 60;
 const MAX_MESSAGE_LENGTH = 1_500;
 const CONTENT_PREVIEW_LENGTH = 1_000;
+const MAX_IDENTIFIER_LENGTH = 512;
 
 const TOOL_NAMES = {
   bash: "Bash",
@@ -15,6 +16,15 @@ const TOOL_NAMES = {
   websearch: "WebSearch",
   external_directory: "ExternalDirectory",
 };
+
+function identifier(value) {
+  const usable = typeof value === "string" && value.length > 0 && value.length <= MAX_IDENTIFIER_LENGTH;
+  return usable ? value : undefined;
+}
+
+function tmuxServer() {
+  return identifier(/^(.+,[0-9]+),[^,]*$/.exec(process.env.TMUX ?? "")?.[1]);
+}
 
 function clipped(value) {
   return value.length <= MAX_MESSAGE_LENGTH ? value : `${value.slice(0, MAX_MESSAGE_LENGTH)}\n\n[truncated]`;
@@ -169,8 +179,14 @@ function questionBody(permission, metadata, patterns, cwd) {
 
 /** Lets Choux withdraw the question when the state reporter says this same tool call
  * settled - the request was answered in OpenCode's own dialog instead. */
-function originFor(permission) {
-  const origin = { agent: "opencode" };
+function originFor(permission, askedAt) {
+  const origin = {
+    agent: "opencode",
+    at: askedAt,
+    permissionId: identifier(permission.id),
+    pane: identifier(process.env.TMUX_PANE),
+    tmuxServer: tmuxServer(),
+  };
   if (typeof permission.sessionID === "string" && permission.sessionID) origin.agentSessionId = permission.sessionID;
   const tool = TOOL_NAMES[permissionType(permission)];
   if (tool !== undefined) origin.tool = tool;
@@ -179,7 +195,7 @@ function originFor(permission) {
   return origin;
 }
 
-function questionFor(permission, cwd) {
+function questionFor(permission, cwd, askedAt) {
   const metadata = metadataOf(permission);
   const patterns = patternsOf(permission);
   const { title, message, blocks } = questionBody(permission, metadata, patterns, cwd);
@@ -189,7 +205,7 @@ function questionFor(permission, cwd) {
       title,
       message,
       options: optionsFor(permission),
-      origin: originFor(permission),
+      origin: originFor(permission, askedAt),
       ...(blocks.length > 0 ? { blocks } : {}),
     },
   };
@@ -227,6 +243,7 @@ async function findPtys() {
 }
 
 async function askChoux(permission, cwd) {
+  const askedAt = Date.now();
   const endpoint = await eventEndpoint();
   if (endpoint === undefined) return undefined;
   const ptys = await findPtys();
@@ -234,7 +251,7 @@ async function askChoux(permission, cwd) {
 
   let child;
   try {
-    child = Bun.spawn([ptys, "event", "--request", "--timeout", String(DEFAULT_TIMEOUT_SECONDS), JSON.stringify(questionFor(permission, cwd))], {
+    child = Bun.spawn([ptys, "event", "--request", "--timeout", String(DEFAULT_TIMEOUT_SECONDS), JSON.stringify(questionFor(permission, cwd, askedAt))], {
       stdout: "pipe",
       stderr: "ignore",
       env: { ...process.env, PTYS_EVENT_ENDPOINT: endpoint },

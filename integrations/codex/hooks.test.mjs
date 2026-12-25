@@ -17,6 +17,7 @@ beforeEach(() => {
   workDir = mkdtempSync(join(tmpdir(), "choux-codex-"));
   binDir = join(workDir, "bin");
   mkdirSync(binDir);
+  shim("tmux", "process.exit(1);");
 });
 
 afterEach(() => {
@@ -331,7 +332,60 @@ describe("choux_permission_request.py", () => {
     fakePtys([{ exit: 0, stdout: '{"answer":"allow"}' }]);
     await run(PERMISSION_SCRIPT, JSON.stringify(bashRequest), { PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events" });
 
-    expect(question().data.origin).toEqual({ agent: "codex", agentSessionId: "codex-session-1", tool: "Bash" });
+    expect(question().data.origin).toEqual({ agent: "codex", agentSessionId: "codex-session-1", tool: "Bash", at: expect.any(Number) });
+  });
+
+  it("names the turn, pane and tmux server", async () => {
+    fakePtys([{ exit: 0, stdout: '{"answer":"allow"}' }]);
+    const before = Date.now();
+    await run(PERMISSION_SCRIPT, JSON.stringify({ ...bashRequest, turn_id: "turn-1" }), {
+      PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events",
+      TMUX: "/tmp/a,b/tmux,4242,0",
+      TMUX_PANE: "%3",
+    });
+
+    const { origin } = question().data;
+    expect(origin).toMatchObject({ turnId: "turn-1", pane: "%3", tmuxServer: "/tmp/a,b/tmux,4242" });
+    expect(origin.at).toBeGreaterThanOrEqual(before);
+    expect(origin.at).toBeLessThanOrEqual(Date.now());
+  });
+
+  it.each([[7], [null], [""], ["x".repeat(5000)], ["\ud800"]])("drops an odd turn ID instead of the question", async (turnId) => {
+    fakePtys([{ exit: 0, stdout: '{"answer":"allow"}' }]);
+    const result = await run(PERMISSION_SCRIPT, JSON.stringify({ ...bashRequest, turn_id: turnId }), {
+      PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events",
+      TMUX: "garbage",
+    });
+
+    expect(decision(result.stdout).decision).toEqual({ behavior: "allow" });
+    expect(question().data.origin).not.toHaveProperty("turnId");
+    expect(question().data.origin).not.toHaveProperty("tmuxServer");
+  });
+
+  it("still asks about a command holding undecodable bytes", async () => {
+    fakePtys([{ exit: 0, stdout: '{"answer":"allow"}' }]);
+    const result = await run(PERMISSION_SCRIPT, JSON.stringify({ ...bashRequest, tool_input: { command: "cat \udcff" } }), {
+      PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events",
+    });
+
+    expect(decision(result.stdout).decision).toEqual({ behavior: "allow" });
+  });
+
+  it("counts the origin when it fits a patch into the body limit", async () => {
+    fakePtys([{ exit: 0, stdout: '{"answer":"deny"}' }]);
+    const files = Array.from({ length: 40 }, (_, index) => `*** Add File: src/file${index}.ts\n+${"é".repeat(1500)}`);
+    await run(PERMISSION_SCRIPT, JSON.stringify({
+      ...bashRequest,
+      session_id: "s".repeat(6000),
+      turn_id: "turn-1",
+      tool_name: "apply_patch",
+      tool_input: { command: `*** Begin Patch\n${files.join("\n")}\n*** End Patch` },
+    }), { PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events", TMUX: "/tmp/tmux,4242,0", TMUX_PANE: "%3" });
+
+    const [call] = calls();
+    expect(Buffer.byteLength(call.argv.at(-1), "utf8")).toBeLessThanOrEqual(60000);
+    expect(question().data.origin).toMatchObject({ turnId: "turn-1", tmuxServer: "/tmp/tmux,4242" });
+    expect(question().data.blocks.at(-1)).toMatchObject({ title: "Not shown" });
   });
 
   it("prefers the tmux-tracked endpoint over the inherited one", async () => {
@@ -489,6 +543,19 @@ describe("choux_agent_state.py", () => {
       toolUseId: "call_42",
       detail: "npm test",
     });
+  });
+
+  it.each(["PermissionRequest", "Stop"])("names the turn and tmux server on %s", async (name) => {
+    const { received } = await report({ ...promptEvent, hook_event_name: name, turn_id: "turn-1" }, { TMUX: "/tmp/tmux,4242,0", TMUX_PANE: "%3" });
+
+    expect(received[0].body.data).toMatchObject({ event: name, turnId: "turn-1", pane: "%3", tmuxServer: "/tmp/tmux,4242" });
+  });
+
+  it("claims no turn or tmux server it was not given", async () => {
+    const { received } = await report({ ...promptEvent, hook_event_name: "SessionEnd" }, { TMUX: "garbage" });
+
+    expect(received[0].body.data).not.toHaveProperty("turnId");
+    expect(received[0].body.data).not.toHaveProperty("tmuxServer");
   });
 
   it("clips the detail and never serializes an unknown input wholesale", async () => {

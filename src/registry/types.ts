@@ -101,6 +101,7 @@ export interface AgentState {
   readonly activity: AgentActivity;
   readonly sessionId: string;
   readonly pane?: string;
+  readonly tmuxServer?: string;
   readonly cwd?: string;
   readonly tool?: string;
   readonly detail?: string;
@@ -145,13 +146,23 @@ export interface QuestionOption {
   readonly preview?: string;
 }
 
-export interface QuestionOrigin {
+export interface SourceIdentity {
+  readonly turnId?: string;
+  readonly permissionId?: string;
+  readonly tmuxServer?: string;
+}
+
+export interface QuestionOrigin extends SourceIdentity {
   readonly agent: string;
   readonly agentSessionId?: string;
   readonly tool?: string;
   /** The single tool call this question guards, so a later report about that exact call withdraws this question and no other. */
   readonly toolUseId?: string;
+  readonly pane?: string;
+  readonly at?: number;
 }
+
+export type PermissionDecision = "approved" | "denied";
 
 export type QuestionBlock = QuestionCommandBlock | QuestionFieldsBlock | QuestionDiffBlock;
 

@@ -21,11 +21,11 @@ import { agentStateKey, agentStatePane } from "../../registry/agentStateKey";
 import { incompatibleServerMessage } from "../../registry/protocolSupport";
 import { connectionIdentity, sameTransport, serverAddressProblem, type ServerTransport } from "../../registry/serverTransport";
 import { createPendingDecisions, decisionId } from "./pendingDecisions.svelte";
-import { isAgentStateData, reduceAgentState, sweepAgentStates, type AgentStateData } from "./agentState";
+import { questionOrigin } from "./questionOrigin";
+import { parseAgentStateData, reduceAgentState, sweepAgentStates, type AgentStateData } from "./agentState";
 import type {
   QuestionBlock,
   QuestionOption,
-  QuestionOrigin,
   ServerConn,
   ServerRegistry,
 } from "../../registry/types";
@@ -172,16 +172,6 @@ function questionBlocks(value: unknown[] | undefined): QuestionBlock[] {
   });
 }
 
-function questionOrigin(value: unknown): QuestionOrigin | undefined {
-  if (!isEventData(value) || typeof value.agent !== "string" || value.agent.length === 0) return undefined;
-  return {
-    agent: value.agent,
-    ...(typeof value.agentSessionId === "string" && value.agentSessionId.length > 0 ? { agentSessionId: value.agentSessionId } : {}),
-    ...(typeof value.tool === "string" && value.tool.length > 0 ? { tool: value.tool } : {}),
-    ...(typeof value.toolUseId === "string" && value.toolUseId.length > 0 ? { toolUseId: value.toolUseId } : {}),
-  };
-}
-
 function isQuestionData(value: unknown): value is QuestionData {
   if (!isEventData(value) || typeof value.message !== "string" || value.message.length === 0 || !Array.isArray(value.options) || value.options.length === 0) {
     return false;
@@ -314,11 +304,12 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
       const event = frame.event;
       const requestId = frame.requestId;
       const ttl = frame.ttl;
-      if (event.type === "choux.agent.state" && requestId === undefined && isAgentStateData(event.data)) {
-        const key = agentStateKey(event.sessionId, event.data.pane);
+      const agentReport = event.type === "choux.agent.state" && requestId === undefined ? parseAgentStateData(event.data) : undefined;
+      if (agentReport !== undefined) {
+        const key = agentStateKey(event.sessionId, agentReport.pane);
         const previous = conn.agentStates[key];
-        const next = reduceAgentState(previous, event.sessionId, event.data);
-        withdrawAnsweredQuestions(config.id, event.data);
+        const next = reduceAgentState(previous, event.sessionId, agentReport);
+        withdrawAnsweredQuestions(config.id, agentReport);
         if (next === previous) return;
         const states = { ...conn.agentStates };
         if (next === undefined) delete states[key];
