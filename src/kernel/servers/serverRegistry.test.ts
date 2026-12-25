@@ -571,7 +571,7 @@ describe("server registry event stream", () => {
     ]);
   });
 
-  it("stores the identity fields without letting them settle a question", async () => {
+  it("stores the identity fields and settles the one permission an approval names", async () => {
     const sockets: MockEventSocket[] = [];
     const registry = createServerRegistry({
       createClient: () => clientWith({ sessions: [{ id: "session-1", name: "Agent" }] }),
@@ -611,10 +611,9 @@ describe("server registry event stream", () => {
     });
 
     expect(registry.pendingQuestions.map((pending) => pending.origin)).toEqual([
-      { ...identity, at: 5 },
       { ...identity, permissionId: undefined, at: undefined },
     ]);
-    expect(socket.sent).toEqual([]);
+    expect(socket.sent.map((message) => JSON.parse(message).requestId)).toEqual(["request-1"]);
     expect(Object.values(registry.get(conn.config.id)?.agentStates ?? {})).toMatchObject([{ pane: "%3", tmuxServer: "/tmp/a,1" }]);
   });
 
@@ -644,35 +643,6 @@ describe("server registry event stream", () => {
 
     expect(registry.pendingQuestions.map((question) => question.origin?.toolUseId)).toEqual(["call-1", "call-2"]);
     expect(socket.sent).toEqual([]);
-  });
-
-  it("withdraws every question of a run that ended", async () => {
-    const sockets: MockEventSocket[] = [];
-    const registry = createServerRegistry({
-      createClient: () => clientWith({ sessions: [{ id: "session-1", name: "Agent" }] }),
-      createEventSocket: () => {
-        const socket = new MockEventSocket();
-        sockets.push(socket);
-        return socket;
-      },
-      pollIntervalMs: 1000,
-    });
-    await registry.addServer({ url: "http://one.test", token: "one", label: "Local" });
-    await settle();
-    const socket = sockets[0];
-    if (!socket) throw new Error("Expected an event socket");
-    socket.readyState = 1;
-
-    socket.onmessage?.({ data: ask("request-1", "agent-a", "call-1") });
-    socket.onmessage?.({ data: ask("request-2", "agent-a", "call-2") });
-    socket.onmessage?.({ data: ask("request-3", "agent-b", "call-3") });
-    socket.onmessage?.({ data: agentState("Stop", "agent-a", undefined) });
-
-    expect(registry.pendingQuestions.map((question) => question.origin?.agentSessionId)).toEqual(["agent-b"]);
-    expect(socket.sent.map((message) => JSON.parse(message))).toEqual([
-      { t: "event.reply", requestId: "request-1", event: { type: "choux.question.answer", data: { cancelled: true } } },
-      { t: "event.reply", requestId: "request-2", event: { type: "choux.question.answer", data: { cancelled: true } } },
-    ]);
   });
 
   it("removes question requests when their session exits", async () => {
@@ -1555,5 +1525,238 @@ describe("server registry question delivery", () => {
 
     expect(sockets.map((socket) => socket.sent.length)).toEqual([0, 1]);
     expect(registry.pendingQuestions).toMatchObject([{ serverId: serverIds[0], status: "pending" }]);
+  });
+});
+
+describe("server registry question settlement", () => {
+  const run = { agent: "claude-code", agentSessionId: "agent-a" };
+  const openCode = { agent: "opencode", agentSessionId: "ses_1" };
+
+  const ask = (requestId: string, origin: Record<string, unknown>, sessionId = "session-1", ttl = 0): { data: string } => ({
+    data: JSON.stringify({
+      t: "event",
+      requestId,
+      ttl,
+      event: { sessionId, type: "choux.question", data: { message: "Allow?", options: [{ id: "allow", label: "Allow" }], origin: { ...run, ...origin } } },
+    }),
+  });
+
+  const report = (event: string, data: Record<string, unknown> = {}, sessionId = "session-1"): { data: string } => ({
+    data: JSON.stringify({ t: "event", event: { sessionId, type: "choux.agent.state", data: { ...run, event, at: 100, ...data } } }),
+  });
+
+  const sessionExited: { data: string } = {
+    data: JSON.stringify({ t: "event", event: { sessionId: "session-1", type: "session.exited", data: { code: 0, at: 1 } } }),
+  };
+
+  async function connect(options: { servers?: number; onAttention?: () => void; client?: MockClient } = {}) {
+    const sockets: MockEventSocket[] = [];
+    const registry = createServerRegistry({
+      createClient: () => options.client ?? clientWith(),
+      ...(options.onAttention === undefined ? {} : { onAttention: options.onAttention }),
+      createEventSocket: () => {
+        const socket = new MockEventSocket();
+        socket.readyState = 1;
+        sockets.push(socket);
+        return socket;
+      },
+      pollIntervalMs: 1000,
+    });
+    const serverIds: string[] = [];
+    for (let index = 0; index < (options.servers ?? 1); index += 1) {
+      const conn = await registry.addServer({ url: `http://server-${index}.test`, token: "token" });
+      serverIds.push(conn.config.id);
+      await vi.waitFor(() => expect(sockets).toHaveLength(index + 1));
+    }
+    return { registry, sockets, serverIds, socket: sockets[0]!, serverId: serverIds[0]! };
+  }
+
+  const open = (registry: ReturnType<typeof createServerRegistry>) => registry.pendingQuestions.map(({ id }) => id.split(":").at(-1));
+
+  const repliesOf = (socket: MockEventSocket) => socket.sent.map((message) => {
+    const { requestId, event } = JSON.parse(message);
+    return [requestId, event.data];
+  });
+
+  const released = (...requestIds: string[]) => requestIds.map((requestId) => [requestId, { cancelled: true }]);
+
+  it("withdraws every question asked before its run stopped, and only those", async () => {
+    const { registry, socket } = await connect();
+    socket.onmessage?.(ask("by-time", { at: 50 }));
+    socket.onmessage?.(ask("by-turn", { turnId: "turn-1" }));
+    socket.onmessage?.(ask("other-run", { agentSessionId: "agent-b", turnId: "turn-1", at: 50 }));
+    socket.onmessage?.(ask("other-session", { turnId: "turn-1", at: 50 }, "session-2"));
+    socket.onmessage?.(report("Stop", { turnId: "turn-1" }));
+
+    expect(open(registry)).toEqual(["other-run", "other-session"]);
+    expect(repliesOf(socket)).toEqual(released("by-time", "by-turn"));
+  });
+
+  it("keeps the current turn's question when an earlier turn's Stop arrives late", async () => {
+    const { registry, socket } = await connect();
+    socket.onmessage?.(report("UserPromptSubmit", { turnId: "turn-2", at: 110 }));
+    socket.onmessage?.(ask("r1", { turnId: "turn-2", at: 120 }));
+    socket.onmessage?.(report("Stop", { turnId: "turn-1", at: 100 }));
+
+    expect(open(registry)).toEqual(["r1"]);
+    expect(socket.sent).toEqual([]);
+  });
+
+  it("keeps a question that waits across a compaction", async () => {
+    const { registry, socket } = await connect();
+    socket.onmessage?.(ask("r1", { subagentId: "sub-1", turnId: "turn-1", at: 50 }));
+    socket.onmessage?.(report("PreCompact", { turnId: "turn-1", at: 60 }));
+    socket.onmessage?.(report("SessionStart", { turnId: "turn-1", at: 70 }));
+
+    expect(open(registry)).toEqual(["r1"]);
+  });
+
+  it("keeps a background subagent's question until that subagent stops", async () => {
+    const { registry, socket } = await connect();
+    socket.onmessage?.(ask("main", { turnId: "turn-1", at: 50 }));
+    socket.onmessage?.(ask("background", { subagentId: "sub-1", turnId: "turn-1", at: 50 }));
+    socket.onmessage?.(ask("unidentified", { subagentId: 7, turnId: "turn-1", at: 50 }));
+    socket.onmessage?.(report("Stop", { turnId: "turn-1" }));
+    expect(open(registry)).toEqual(["background", "unidentified"]);
+
+    socket.onmessage?.(report("SubagentStop", { subagentId: "sub-2", turnId: "turn-1", at: 110 }));
+    expect(open(registry)).toEqual(["background", "unidentified"]);
+    socket.onmessage?.(report("SubagentStop", { subagentId: "sub-1", turnId: "turn-1", at: 120 }));
+    expect(open(registry)).toEqual(["unidentified"]);
+    expect(repliesOf(socket)).toEqual(released("main", "background"));
+  });
+
+  it("no longer lets a run boundary withdraw questions from hooks without a turn or timestamp", async () => {
+    const { registry, socket } = await connect();
+    socket.onmessage?.(ask("r1", { tool: "Write" }));
+    socket.onmessage?.(ask("r2", { toolUseId: "call-2" }));
+    for (const event of ["Stop", "SessionStart", "SessionEnd"]) socket.onmessage?.(report(event));
+    expect(open(registry)).toEqual(["r1", "r2"]);
+
+    socket.onmessage?.(report("PostToolUse", { toolUseId: "call-2" }));
+    expect(open(registry)).toEqual(["r1"]);
+    socket.onmessage?.(sessionExited);
+    expect(open(registry)).toEqual([]);
+    expect(repliesOf(socket)).toEqual(released("r2"));
+  });
+
+  it.each([[["call-1", "call-2"]], [["call-2", "call-1"]]])("settles parallel calls one by one in the order %j", async (order) => {
+    const { registry, socket } = await connect();
+    socket.onmessage?.(ask("call-1", { toolUseId: "call-1", at: 50 }));
+    socket.onmessage?.(ask("call-2", { toolUseId: "call-2", at: 50 }));
+
+    socket.onmessage?.(report("PostToolUse", { toolUseId: order[0] }));
+    expect(open(registry)).toEqual([order[1]]);
+    socket.onmessage?.(report("PostToolUse", { toolUseId: order[1] }));
+    socket.onmessage?.(report("PostToolUse", { toolUseId: order[1] }));
+    expect(open(registry)).toEqual([]);
+    expect(repliesOf(socket)).toEqual(released(...order));
+  });
+
+  it("applies an exact settlement that later activity overtook, without moving the badge back", async () => {
+    const { registry, socket, serverId } = await connect();
+    socket.onmessage?.(ask("r1", { toolUseId: "call-1", at: 50 }));
+    socket.onmessage?.(report("PreToolUse", { toolUseId: "call-2", tool: "Read", at: 200 }));
+    socket.onmessage?.(report("PostToolUse", { toolUseId: "call-1", at: 100 }));
+
+    expect(open(registry)).toEqual([]);
+    expect(Object.values(registry.get(serverId)?.agentStates ?? {})).toMatchObject([{ activity: "tool", tool: "Read", updatedAt: 200 }]);
+  });
+
+  it.each([
+    ["approved", "PreToolUse", "call_1"],
+    ["approved", "PreToolUse", undefined],
+    ["denied", "PermissionDenied", "call_1"],
+    ["denied", "PermissionDenied", undefined],
+  ])("settles one %s OpenCode request on %s with tool call %s and keeps the pane's other one", async (permissionDecision, event, toolUseId) => {
+    const { registry, socket, serverId } = await connect();
+    socket.onmessage?.(ask("r1", { ...openCode, permissionId: "per_1", toolUseId, at: 50 }));
+    socket.onmessage?.(ask("r2", { ...openCode, permissionId: "per_2", toolUseId, at: 51 }));
+    socket.onmessage?.(report("PermissionRequest", { ...openCode, permissionId: "per_1", toolUseId, tool: "Bash", at: 50 }));
+    socket.onmessage?.(report(event, { ...openCode, permissionId: "per_1", toolUseId, permissionDecision }));
+
+    expect(open(registry)).toEqual(["r2"]);
+    expect(repliesOf(socket)).toEqual(released("r1"));
+    expect(Object.values(registry.get(serverId)?.agentStates ?? {})).toMatchObject([{ activity: permissionDecision === "denied" ? "busy" : "tool" }]);
+  });
+
+  it("releases a question whose settlement arrived first, without calling for attention", async () => {
+    const onAttention = vi.fn();
+    const { registry, socket } = await connect({ onAttention });
+    socket.onmessage?.(report("PermissionDenied", { ...openCode, permissionId: "per_1", permissionDecision: "denied" }));
+    socket.onmessage?.(ask("r1", { ...openCode, permissionId: "per_1", at: 50 }));
+    expect(open(registry)).toEqual([]);
+    expect(repliesOf(socket)).toEqual(released("r1"));
+    expect(onAttention).not.toHaveBeenCalled();
+
+    socket.onmessage?.(ask("r2", { ...openCode, permissionId: "per_2", at: 60 }));
+    expect(open(registry)).toEqual(["r2"]);
+    expect(onAttention).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries the release of a question settled first when the connection comes back", async () => {
+    const { registry, sockets, socket, serverId } = await connect();
+    socket.onmessage?.(report("PostToolUse", { toolUseId: "call-1" }));
+    socket.readyState = 3;
+    socket.onmessage?.(ask("r1", { toolUseId: "call-1", at: 50 }));
+    expect(open(registry)).toEqual([]);
+    expect(socket.sent).toEqual([]);
+
+    socket.onclose?.({ code: 1006, reason: "dropped" });
+    await vi.waitFor(() => expect(sockets).toHaveLength(2), { timeout: 3000 });
+    sockets[1]?.onopen?.();
+    expect(repliesOf(sockets[1]!)).toEqual(released("r1"));
+    await registry.removeServer(serverId);
+  });
+
+  it("asks about a second permission of a tool call whose first one was approved", async () => {
+    const { registry, socket } = await connect();
+    socket.onmessage?.(ask("r1", { ...openCode, permissionId: "per_1", toolUseId: "call_1", at: 50 }));
+    socket.onmessage?.(report("PreToolUse", { ...openCode, permissionId: "per_1", toolUseId: "call_1", permissionDecision: "approved" }));
+    socket.onmessage?.(ask("r2", { ...openCode, permissionId: "per_2", toolUseId: "call_1", at: 110 }));
+
+    expect(open(registry)).toEqual(["r2"]);
+  });
+
+  it("keeps the record of one server from settling a question on another", async () => {
+    const { registry, sockets } = await connect({ servers: 2 });
+    sockets[0]?.onmessage?.(report("PostToolUse", { toolUseId: "call-1" }));
+    sockets[1]?.onmessage?.(ask("r1", { toolUseId: "call-1", at: 50 }));
+    sockets[0]?.onmessage?.(report("Stop"));
+
+    expect(open(registry)).toEqual(["r1"]);
+  });
+
+  it("forgets settled requests when their session exits", async () => {
+    const { registry, socket } = await connect();
+    socket.onmessage?.(report("PostToolUse", { toolUseId: "call-1" }));
+    socket.onmessage?.(sessionExited);
+    socket.onmessage?.(ask("r1", { toolUseId: "call-1", at: 50 }));
+
+    expect(open(registry)).toEqual(["r1"]);
+  });
+
+  it("forgets settled requests when the event stream closes", async () => {
+    const client = clientWith();
+    const { registry, sockets, socket, serverId } = await connect({ client });
+    socket.onmessage?.(report("PostToolUse", { toolUseId: "call-1" }));
+    client.getInfo.mockResolvedValueOnce({ protocol: PROTOCOL_VERSION + 1 });
+    registry.refresh(serverId);
+    await vi.waitFor(() => expect(socket.closed).toBe(true));
+    registry.refresh(serverId);
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    sockets[1]?.onmessage?.(ask("r1", { toolUseId: "call-1", at: 50 }));
+
+    expect(open(registry)).toEqual(["r1"]);
+  });
+
+  it("does not republish the questions for reports that settle nothing", async () => {
+    const { registry, socket } = await connect();
+    socket.onmessage?.(ask("r1", { toolUseId: "call-1", at: 50 }));
+    const before = registry.pendingQuestions;
+    socket.onmessage?.(report("PostToolUse", { toolUseId: "call-2" }));
+    socket.onmessage?.(report("Stop", { at: 10 }));
+
+    expect(registry.pendingQuestions).toBe(before);
   });
 });

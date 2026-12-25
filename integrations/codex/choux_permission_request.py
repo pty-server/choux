@@ -272,7 +272,8 @@ def tmux_server() -> str | None:
 
 def origin_for(request: dict[str, Any], asked_at: int) -> dict[str, Any]:
     """Codex's PermissionRequest carries no tool-use id, so none is invented here.
-    The session id alone still lets Choux withdraw the question when the run ends."""
+    The session id with the turn or the time asked still lets Choux withdraw the
+    question when the turn or the run ends."""
     origin: dict[str, Any] = {"agent": "codex", "at": asked_at}
     for key, value in (
         ("agentSessionId", request.get("session_id")),
@@ -283,6 +284,8 @@ def origin_for(request: dict[str, Any], asked_at: int) -> dict[str, Any]:
     ):
         if isinstance(value, str) and value:
             origin[key] = value
+    if request.get("agent_id") is not None:
+        origin["subagentId"] = identifier(request["agent_id"]) or ""
     return origin
 
 

@@ -196,6 +196,19 @@ describe("choux_permission_request.py origin", () => {
     });
   });
 
+  it("names the subagent that asked, and never takes an agent type for one", async () => {
+    const origin = await originOf({ ...bashRequest, prompt_id: "prompt-1", agent_id: "agent-abc123", agent_type: "Explore" });
+    expect(origin).toMatchObject({ agent: "claude-code", agentSessionId: "claude-session-1", subagentId: "agent-abc123" });
+  });
+
+  it.each([[7], [{}], [""], ["x".repeat(5000)], ["a\nb"]])("still says that a subagent asked when its ID is odd", async (agentId) => {
+    expect(await originOf({ ...bashRequest, agent_id: agentId })).toHaveProperty("subagentId", "");
+  });
+
+  it("names no subagent when a named main agent asks", async () => {
+    expect(await originOf({ ...bashRequest, agent_id: null, agent_type: "main-agent" })).not.toHaveProperty("subagentId");
+  });
+
   it("still passes on a tool call ID if a payload has one", async () => {
     expect((await originOf({ ...bashRequest, tool_use_id: "toolu_1" })).toolUseId).toBe("toolu_1");
   });
@@ -263,12 +276,32 @@ describe("choux_agent_state.py", () => {
     });
   });
 
+  it.each(["PreToolUse", "PermissionRequest", "SubagentStop"])("names the subagent %s fired in", async (name) => {
+    expect(await report({ ...bashRequest, hook_event_name: name, agent_id: "agent-abc123", agent_type: "Explore", model: "claude-opus-5" })).toMatchObject({
+      event: name,
+      agent: "claude-code",
+      agentSessionId: "claude-session-1",
+      subagentId: "agent-abc123",
+    });
+  });
+
+  it("leaves the subagent of a SubagentStop unidentified on versions that send it while the subagent still runs", async () => {
+    const data = await report({ ...bashRequest, hook_event_name: "SubagentStop", agent_id: "agent-abc123", agent_type: "Explore" });
+
+    expect(data).toMatchObject({ event: "SubagentStop", subagentId: "" });
+  });
+
+  it("names no subagent on the main thread, even when it runs as a named agent", async () => {
+    expect(await report({ ...bashRequest, hook_event_name: "Stop", agent_type: "reviewer" })).not.toHaveProperty("subagentId");
+  });
+
   it("reports without identity when there is none, or it is odd", async () => {
-    for (const promptId of [undefined, 7, "x".repeat(5000)]) {
-      const data = await report({ ...bashRequest, prompt_id: promptId }, { TMUX: "garbage" });
+    for (const odd of [undefined, 7, "x".repeat(5000)]) {
+      const data = await report({ ...bashRequest, prompt_id: odd, agent_id: odd }, { TMUX: "garbage" });
 
       expect(data.event).toBe("PermissionRequest");
       expect(data).not.toHaveProperty("turnId");
+      expect(data.subagentId).toBe(odd === undefined ? undefined : "");
       expect(data).not.toHaveProperty("tmuxServer");
       expect(data).not.toHaveProperty("pane");
     }

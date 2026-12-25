@@ -160,7 +160,9 @@ export function createPendingDecisions(): PendingDecisions {
       publish();
     },
     withdraw(matches) {
-      for (const decision of decisions.filter(({ question }) => matches(question))) {
+      const answeredElsewhere = decisions.filter(({ question }) => matches(question));
+      if (answeredElsewhere.length === 0) return;
+      for (const decision of answeredElsewhere) {
         decision.withdrawn = true;
         releaseIfWithdrawn(decision);
       }

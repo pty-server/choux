@@ -130,7 +130,7 @@ export interface PendingQuestion {
   readonly notes: boolean;
   /** Structured detail rendered above the options. Blocks of an unknown kind are dropped, so a newer sender never blanks the dialog on an older client. */
   readonly blocks: readonly QuestionBlock[];
-  /** Identifies the agent run that asked, so a `choux.agent.state` report of that run moving on can withdraw the question. */
+  /** Identifies the request, turn and agent run that asked, so a `choux.agent.state` report that settles or ends them can withdraw the question. */
   readonly origin?: QuestionOrigin;
   /** Wall-clock deadline for a finite request, so the dialog can count it down. Absent when the sender waits indefinitely. */
   readonly expiresAt?: number;
@@ -150,13 +150,14 @@ export interface SourceIdentity {
   readonly turnId?: string;
   readonly permissionId?: string;
   readonly tmuxServer?: string;
+  readonly subagentId?: string;
+  readonly fromUnidentifiedSubagent?: true;
 }
 
 export interface QuestionOrigin extends SourceIdentity {
   readonly agent: string;
   readonly agentSessionId?: string;
   readonly tool?: string;
-  /** The single tool call this question guards, so a later report about that exact call withdraws this question and no other. */
   readonly toolUseId?: string;
   readonly pane?: string;
   readonly at?: number;

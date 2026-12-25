@@ -163,8 +163,8 @@ def tmux_server() -> str | None:
 
 
 def origin_for(request: dict[str, Any], asked_at: int) -> dict[str, Any]:
-    """Lets Choux withdraw the question when this same Claude Code run reports this
-    exact tool call settled - the request was answered in its IDE dialog instead."""
+    """Names the run, turn and subagent that ask, so Choux can withdraw the question once
+    that turn or run ends - the request was answered in Claude Code's own dialog instead."""
     origin: dict[str, Any] = {"agent": "claude-code", "at": asked_at}
     for key, value in (
         ("agentSessionId", request.get("session_id")),
@@ -176,6 +176,8 @@ def origin_for(request: dict[str, Any], asked_at: int) -> dict[str, Any]:
     ):
         if isinstance(value, str) and value:
             origin[key] = value
+    if request.get("agent_id") is not None:
+        origin["subagentId"] = identifier(request["agent_id"]) or ""
     return origin
 
 

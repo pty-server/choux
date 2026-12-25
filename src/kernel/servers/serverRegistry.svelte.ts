@@ -22,7 +22,8 @@ import { incompatibleServerMessage } from "../../registry/protocolSupport";
 import { connectionIdentity, sameTransport, serverAddressProblem, type ServerTransport } from "../../registry/serverTransport";
 import { createPendingDecisions, decisionId } from "./pendingDecisions.svelte";
 import { questionOrigin } from "./questionOrigin";
-import { parseAgentStateData, reduceAgentState, sweepAgentStates, type AgentStateData } from "./agentState";
+import { createSettledRequests, withdrawsQuestion } from "./questionSettlement";
+import { parseAgentStateData, reduceAgentState, sweepAgentStates } from "./agentState";
 import type {
   QuestionBlock,
   QuestionOption,
@@ -31,9 +32,6 @@ import type {
 } from "../../registry/types";
 
 export const POLL_INTERVAL_MS = 5000;
-
-const RUN_END_EVENTS = new Set(["Stop", "SessionEnd", "SessionStart"]);
-const TOOL_SETTLED_EVENTS = new Set(["PostToolUse", "PostToolUseFailure", "PermissionDenied"]);
 
 function isEventData(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -236,28 +234,9 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
   const pollIntervalMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
   const questionsEnabled = deps.questionsEnabled ?? (() => true);
   const decisions = createPendingDecisions();
+  const settledRequests = createSettledRequests();
   let defaultServerId = $state<string | undefined>(undefined);
   let loadGeneration = 0;
-
-  /** An agent that reports work after asking answered its own question elsewhere - a
-   * permission dialog in its IDE, say. Withdraw ours so the sender stops waiting.
-   *
-   * Only a report that names the very tool call a question guards, or the end of the
-   * whole run, counts. A run that simply moves on says nothing about a question still
-   * queued behind another one: agents ask about several tool calls at once, and taking
-   * a later `PreToolUse` as an answer dropped every question waiting its turn. */
-  const withdrawAnsweredQuestions = (serverId: string, data: AgentStateData): void => {
-    const agentSessionId = data.agentSessionId;
-    if (agentSessionId === undefined) return;
-    const runEnded = RUN_END_EVENTS.has(data.event);
-    const answeredToolUseId = runEnded ? undefined : data.toolUseId;
-    if (!runEnded && (answeredToolUseId === undefined || !TOOL_SETTLED_EVENTS.has(data.event))) return;
-    decisions.withdraw((question) => (
-      question.serverId === serverId
-      && question.origin?.agentSessionId === agentSessionId
-      && (runEnded || question.origin?.toolUseId === answeredToolUseId)
-    ));
-  };
 
   function startController(config: ServerConfig): void {
     const conn = $state<MutableServerConn>({
@@ -309,7 +288,9 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
         const key = agentStateKey(event.sessionId, agentReport.pane);
         const previous = conn.agentStates[key];
         const next = reduceAgentState(previous, event.sessionId, agentReport);
-        withdrawAnsweredQuestions(config.id, agentReport);
+        const report = { serverId: config.id, sessionId: event.sessionId, data: agentReport };
+        settledRequests.remember(report);
+        decisions.withdraw((question) => withdrawsQuestion(report, question));
         if (next === previous) return;
         const states = { ...conn.agentStates };
         if (next === undefined) delete states[key];
@@ -330,23 +311,26 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
         }
         const wasIdle = !decisions.awaitsAnswer;
         const origin = questionOrigin(event.data.origin);
+        const asked = { serverId: config.id, sessionId: event.sessionId, ...(origin === undefined ? {} : { origin }) };
         decisions.add({
+          ...asked,
           id,
-          serverId: config.id,
           serverLabel: conn.config.label,
-          sessionId: event.sessionId,
           sessionLabel: sessionLabel(event.sessionId),
           ...(event.data.title === undefined ? {} : { title: event.data.title }),
           message: event.data.message,
           options: event.data.options,
           notes: event.data.notes !== false,
           blocks: questionBlocks(event.data.blocks),
-          ...(origin === undefined ? {} : { origin }),
           ...(ttl > 0 ? { expiresAt: Date.now() + ttl * 1000, ttlMs: ttl * 1000 } : {}),
         }, async (response) => eventStream?.reply(requestId, {
           type: "choux.question.answer",
           data: response,
         }) ?? "unsent");
+        if (settledRequests.covers(asked)) {
+          decisions.withdraw((question) => question.id === id);
+          return;
+        }
         // Questions are displayed one at a time. Do not ask for attention for a
         // later queued question while the user is already answering one.
         if (wasIdle) notifyAttention(event.sessionId, waitingPane(event.sessionId));
@@ -382,6 +366,7 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
       if (event.type === "session.exited" && isExitedEvent(event.data)) {
         const exited = event.data;
         decisions.dropSession(config.id, event.sessionId);
+        settledRequests.dropSession(config.id, event.sessionId);
         const remaining = Object.entries(conn.agentStates).filter(([, state]) => state.sessionId !== event.sessionId);
         if (remaining.length !== Object.keys(conn.agentStates).length) conn.agentStates = Object.fromEntries(remaining);
         const session = conn.sessions.find((candidate) => candidate.id === event.sessionId);
@@ -424,6 +409,7 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
 
     const closeEventStream = (): void => {
       decisions.dropServer(config.id);
+      settledRequests.dropServer(config.id);
       eventStream?.close();
       eventStream = undefined;
     };

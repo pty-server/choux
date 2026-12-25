@@ -73,14 +73,62 @@ describes each one and which agent supplies it. A field Choux cannot use, such a
 a number where text belongs, is dropped on its own and the question is still
 shown.
 
-A question is withdrawn - answered with
-`{ "cancelled": true }` - when a `choux.agent.state` event from the same
-`agentSessionId` either
+A withdrawn question is answered with `{ "cancelled": true }`. Only a
+`choux.agent.state` event can withdraw one, and only for a question with the same
+Ptys server, Ptys session, `agent` and `agentSessionId`. Both sides must carry an
+`agentSessionId`.
 
-- reports `PostToolUse`, `PostToolUseFailure` or `PermissionDenied` carrying the
-  question's own `toolUseId`: that one tool call was settled elsewhere, or
-- reports `Stop`, `SessionEnd` or `SessionStart`: the run is over, so nothing it
-  asked is still awaited.
+**An exact settlement** says that one request was decided:
+
+| Event | Withdraws the question with |
+| --- | --- |
+| Any event with `permissionDecision` and `permissionId` | that `permissionId`, and no other |
+| Any event with `permissionDecision` and no `permissionId` | that `toolUseId`. An `approved` leaves a question alone that names a `permissionId`, because the approval may mean another permission |
+| `PostToolUse`, `PostToolUseFailure` or `PermissionDenied` without a decision | that `permissionId`, or that `toolUseId` when one of the two sides has no `permissionId` |
+
+Two different `permissionId`s never match, even when `toolUseId` agrees. A
+`toolUseId` does not match a question whose `at` is later than the event's,
+because some models use a call ID again. A `PreToolUse` without
+`permissionDecision` settles nothing. A settlement counts even when Choux has
+already seen later activity.
+
+A settlement can arrive before its question. Choux keeps the last 200 settled
+permission IDs and the last 200 finished tool calls, and withdraws such a question
+as soon as it arrives. A finished tool call counts here only when the question's
+`at` is present and not later. An approval or denial that names only a
+`toolUseId` is not kept, and neither is a `PostToolUse` for a `Task`, which can
+mean an approval: the same tool call may still ask for another permission.
+
+**The end of a turn or run** says that nothing asked before it is still awaited:
+
+| Event | Withdraws questions of |
+| --- | --- |
+| `Stop` | the main agent: neither side has a `subagentId` |
+| `SubagentStop` with a `subagentId` | that same subagent |
+| `SessionEnd` | the whole run, subagents included |
+| `SessionStart` | nothing |
+
+It must also be shown to end the question, not something before it:
+
+| `turnId` | `at` | `Stop`, `SubagentStop` | `SessionEnd` |
+| --- | --- | --- | --- |
+| Same on both sides | not earlier than the question's, or the question has none | withdraws | withdraws |
+| Same on both sides | earlier than the question's | keeps | keeps |
+| Different | later than the question's | keeps | withdraws |
+| Different | anything else | keeps | keeps |
+| Missing on a side | strictly later than the question's | withdraws | withdraws |
+| Missing on a side | the same, earlier, or the question has none | keeps | keeps |
+
+If a side carries a `subagentId` that Choux cannot use, such as an empty one, Choux
+takes it for an unknown subagent, not for the main agent. Then only `SessionEnd`
+can end the question.
+
+If both sides name a `pane` or a `tmuxServer` and they differ, the event comes
+from another process that opened the same run, and ends nothing here.
+
+`SessionStart` is not a boundary. Claude Code and Codex also send it after a
+compaction, inside a live run. A session that is new has nothing to withdraw, and
+one that is resumed may still be open in another terminal.
 
 If the user's own answer is already being sent at that moment, Choux lets it
 finish and sends the cancelled reply only when that answer was not sent or its
@@ -89,16 +137,18 @@ delivery is unknown. Ptys accepts whichever reply reaches it first.
 Nothing else withdraws a question. An agent asking about several tool calls at
 once keeps every one of them queued, and each is answered in turn; a report that
 the run merely moved on is not treated as an answer, because the run may be
-starting the next of those calls. `turnId`, `permissionId`, `pane`, `tmuxServer`
-and `at` are recorded with the question and withdraw nothing at present.
-Questions without an `origin`, without a
-`toolUseId`, and those from other agent runs, survive until answered or expired.
+starting the next of those calls.
+
+A question without `turnId` and `at` is never withdrawn by the end of a turn or
+run. Hooks installed before these fields existed send such questions. They stay up
+until they are answered, settled by their own `toolUseId`, expire, or their Ptys
+session exits.
 
 An agent whose permission request carries no tool-call identifier - neither
-Codex's nor Claude Code's documented payload does - should still send `agentSessionId`, and must not invent a `toolUseId`: an
-identifier that matches no real tool call withdraws nothing, and one guessed from
-a tool name withdraws the wrong question. The run-end rule then does the work,
-which is enough for an agent that asks about one call at a time.
+Codex's nor Claude Code's documented payload does - should still send
+`agentSessionId` with `turnId`, `at` or both, and must not invent a `toolUseId`:
+an identifier that matches no real tool call withdraws nothing, and one guessed
+from a tool name withdraws the wrong question.
 
 `notes` controls the free-text note field. Send `false` to present the options alone, for a request where a note has nowhere to go. It defaults to `true`, so a request that omits it still offers the note.
 
@@ -212,9 +262,10 @@ client covers every window in that client, so without a pane Choux can only
 attribute the state to the whole session. Pass it whenever the reporter knows
 it, together with `tmuxServer`: two tmux servers can both have a pane `%3`.
 
-`turnId`, `permissionId`, `tmuxServer` and `permissionDecision` are described
-under [Identity fields](#identity-fields). Choux drops a value it cannot use and
-keeps the report. A wrong type in any other field drops the whole report.
+`turnId`, `permissionId`, `tmuxServer`, `subagentId` and `permissionDecision` are
+described under [Identity fields](#identity-fields) and
+[Reporting a permission reply](#reporting-a-permission-reply). Choux drops a
+value it cannot use and keeps the report. A wrong type in any other field drops the whole report.
 
 Choux understands these `event` names and ignores any other. They are hook names
 Claude Code and Codex share; an agent with a different lifecycle should map onto
@@ -223,7 +274,7 @@ the closest of them rather than invent a name, which would simply be dropped.
 | `event` | Shown as |
 | --- | --- |
 | `SessionStart` | Idle, with no subagents |
-| `UserPromptSubmit`, `PostToolUse`, `PostCompact` | Working |
+| `UserPromptSubmit`, `PostToolUse`, `PermissionDenied`, `PostCompact` | Working |
 | `PreToolUse` | the `tool` name; a `Task` tool also counts a subagent |
 | `PermissionRequest`, `Notification` | Awaiting approval |
 | `SubagentStart` | one more subagent |
@@ -261,19 +312,21 @@ else, or when an event only suggests an approval - a tool that starts running
 says nothing about who allowed it. Do not invent an event name for the reply: a
 Choux that does not know the name ignores the event.
 
-`PermissionDenied` is not a state of its own. It withdraws the question for the
-same `toolUseId`, and leaves the status as it was until the next event.
+Both replies end the waiting status: an approval shows the tool again, a denial
+shows the agent as working. One pane shows one status, so it can leave waiting
+while another request is still open. That request keeps its own question.
 
 ## Identity fields
 
-These optional fields say which turn, request, pane and moment an event belongs
-to. They mean the same on a question's `origin` and on `choux.agent.state` data,
+These optional fields say which turn, subagent, request, pane and moment an event
+belongs to. They mean the same on a question's `origin` and on `choux.agent.state` data,
 where every field sits at the top level.
 
 | Field | Meaning |
 | --- | --- |
 | `agentSessionId` | The agent's own session or run ID |
 | `turnId` | The agent's ID for the turn, or for the user prompt that started it |
+| `subagentId` | The agent's ID for the subagent the event comes from. Absent for the main agent. It is neither `agent`, which names the program, nor `agentSessionId`, which a subagent may share with the main agent |
 | `toolUseId` | The agent's ID for one tool call |
 | `permissionId` | The agent's own ID for one permission request. It is neither the `requestId` Ptys gives the question nor a `toolUseId` |
 | `pane` | The tmux pane ID, from `$TMUX_PANE` |
@@ -283,7 +336,8 @@ where every field sits at the top level.
 Copy an ID exactly as the agent gives it, and leave out any the agent does not
 supply. Never derive one from a tool name, a message ID or the time. The bundled
 integrations also leave out a `turnId`, `permissionId` or `tmuxServer` longer
-than 512 characters.
+than 512 characters. They send an unusable `subagentId` as an empty string, so
+that Choux still knows a subagent sent the event. Do the same in your own sender.
 
 ### Which agent supplies which ID
 
@@ -291,6 +345,7 @@ than 512 characters.
 | --- | --- | --- | --- |
 | `agentSessionId` | `session_id` | `session_id` | `sessionID` |
 | `turnId` | `prompt_id`, absent until the first prompt | `turn_id`, absent on `SessionStart` and `SessionEnd` | Not supplied. The `messageID` on a permission is one assistant message, not a turn |
+| `subagentId` | `agent_id`, on every event fired inside a subagent. On `SubagentStop` only from 2.1.345, empty before | `agent_id`, on prompt, tool, permission and compaction events inside a spawned subagent, and on `SubagentStart` and `SubagentStop` | Not needed. A subagent has its own `sessionID` |
 | `toolUseId` on tool events | `tool_use_id` | `tool_use_id` | `callID` |
 | `toolUseId` on a permission request | Not in the documented payload. Passed on if a payload has it | Not supplied | `callID`, only when a tool call asked |
 | `permissionId` | Not supplied | Not supplied | `id` when asked, `requestID` or the older `permissionID` when answered |

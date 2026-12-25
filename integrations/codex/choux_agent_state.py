@@ -154,6 +154,8 @@ def state_for(request: dict[str, Any]) -> dict[str, Any]:
     ):
         if isinstance(value, str) and value:
             data[key] = value
+    if request.get("agent_id") is not None:
+        data["subagentId"] = identifier(request["agent_id"]) or ""
     return data
 
 

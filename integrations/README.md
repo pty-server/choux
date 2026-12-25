@@ -10,8 +10,8 @@ can show a live status next to the right session - and, in tmux, next to the rig
 window. Claude Code's plugin carries both halves; for Codex and OpenCode the
 reporter is a second, optional install.
 
-Questions and reports also carry the turn, permission, pane and tmux server they
-belong to, as far as each agent supplies them. See
+Questions and reports also carry the turn, subagent, permission, pane and tmux
+server they belong to, as far as each agent supplies them. See
 [Identity fields](../docs/supported-events.md#identity-fields).
 
 ## Requirements
@@ -91,11 +91,19 @@ The dialog offers **Allow** and **Deny** only. Codex's `PermissionRequest` hook
 accepts nothing else - a persistent rule or a changed permission mode would be
 rejected outright - so there is deliberately no "don't ask again" here.
 
-The question carries `origin.agentSessionId`, so ending the Codex run withdraws
-anything it left waiting. It carries no `origin.toolUseId`: Codex's permission
-payload has no tool-call identifier, and a fabricated one would withdraw the
-wrong question. It does carry Codex's `turn_id` as `origin.turnId`. A Codex question therefore stays up until it is answered, the run
-ends, or the request times out.
+The question carries `origin.agentSessionId`, Codex's `turn_id` as
+`origin.turnId` and the time it was asked, so the end of that turn or of the run
+withdraws it. Inside a subagent it also carries `agent_id` as `origin.subagentId`,
+and then the end of that subagent withdraws it instead of the main agent's `Stop`.
+It carries no `origin.toolUseId`: Codex's permission payload has no tool-call
+identifier, and a fabricated one would withdraw the wrong question. A Codex
+question therefore stays up until it is answered, its turn or run ends, or the
+request times out.
+
+Copies of `choux_permission_request.py` installed before `origin.turnId` and
+`origin.at` were added give Choux no proof of which turn asked. Their questions stay
+up when the run stops, until they are answered or time out. Recopy both scripts to
+get the withdrawal back.
 
 The bridge waits 60 seconds for an answer, under the 65-second hook timeout.
 `CHOUX_QUESTION_TIMEOUT_SECONDS` overrides that; raise the hook's own `timeout`
@@ -169,17 +177,27 @@ A note left on **No** is passed back as the reason Claude Code is given.
 Claude Code keeps its own approval open next to this one - the IDE integration
 shows a diff for `Edit` and `Write` - and it does not stop the hook when that
 one is answered, so the hook would sit on a dead request for its full minute.
-The question therefore carries `origin.agentSessionId`, and when Claude Code
-reports that the run ended, Choux answers the question as cancelled and the hook
+The question therefore carries `origin.agentSessionId`, Claude Code's `prompt_id`
+as `origin.turnId` and the time it was asked. When Claude Code reports that this
+turn or the session ended, Choux answers the question as cancelled and the hook
 exits at once. The state reporter sends those reports, and the plugin installs it
-alongside the bridge.
+alongside the bridge. A report about another turn withdraws nothing. Claude Code
+sends no `Stop` for a turn you interrupt, so a question from such a turn stays up
+until the session ends or the request times out.
+
+A subagent shares the session and prompt of the main agent, so both scripts pass on
+`agent_id` as `subagentId`. A background subagent's question stays up when the
+main agent stops, and ends with that subagent's own `SubagentStop`. That last part
+needs Claude Code 2.1.345 or later. Versions before 2.1.311 also send
+`SubagentStop` while the subagent still runs, and the payload names no version, so
+on anything older than 2.1.345 the hook does not say which subagent stopped. The
+question then stays up until the session ends or the request times out.
 
 Claude Code's documented `PermissionRequest` payload has no `tool_use_id`, so a
 question normally cannot name the tool call it guards, and one answered in the
-IDE stays up until the run ends or the request times out. The hook passes
-`tool_use_id` on as `origin.toolUseId` if a payload has it, and then the report of
-that same tool call finishing withdraws the question too. The question also
-carries Claude Code's `prompt_id` as `origin.turnId`.
+IDE stays up until its turn or the session ends, or the request times out. The
+hook passes `tool_use_id` on as `origin.toolUseId` if a payload has it, and then
+the report of that same tool call finishing withdraws the question too.
 
 ### Agent status
 
@@ -243,14 +261,16 @@ failures so it cannot disturb the agent.
 
 OpenCode keeps its own approval open next to this one, and answering there does
 not stop the plugin waiting on ours. The question therefore carries
-`origin.agentSessionId` and `origin.toolUseId`, and the state reporter sends
-both, so a request answered in OpenCode withdraws its Choux dialog at once.
-Install both plugins to get that; the permission plugin alone still works, but a
-request approved in OpenCode leaves its Choux dialog up until the timeout.
+`origin.agentSessionId` and OpenCode's own permission ID as `origin.permissionId`,
+and the state reporter sends both with each reply as `permissionDecision`, so a
+request answered in OpenCode withdraws its Choux dialog at once, and only that one.
+This also works for a request that no tool call made. Install both plugins to get
+that; the permission plugin alone still works, but a request answered in OpenCode
+leaves its Choux dialog up until the timeout.
 
-A request that no tool call made has no `toolUseId`. Both plugins also send
-OpenCode's own permission ID as `permissionId`, with or without a tool call, and
-the reporter states each reply as `permissionDecision`.
+Update both plugins together. A permission plugin from before `permissionId`
+sends questions that a reply no longer matches: they stay up until the tool call
+finishes, or until the timeout when the request was denied.
 
 ## Files
 

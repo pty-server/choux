@@ -350,6 +350,19 @@ describe("choux_permission_request.py", () => {
     expect(origin.at).toBeLessThanOrEqual(Date.now());
   });
 
+  it("names the subagent that asked, and claims none for the main thread", async () => {
+    const env = { PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events" };
+    fakePtys(Array(3).fill({ exit: 0, stdout: '{"answer":"allow"}' }));
+    await run(PERMISSION_SCRIPT, JSON.stringify({ ...bashRequest, agent_id: "thread-2", agent_type: "worker" }), env);
+    await run(PERMISSION_SCRIPT, JSON.stringify(bashRequest), env);
+    await run(PERMISSION_SCRIPT, JSON.stringify({ ...bashRequest, agent_id: 7 }), env);
+
+    const [fromSubagent, fromMain, fromOddSubagent] = calls().map((call) => JSON.parse(call.argv.at(-1)).data.origin);
+    expect(fromSubagent).toMatchObject({ agent: "codex", agentSessionId: "codex-session-1", subagentId: "thread-2" });
+    expect(fromMain).not.toHaveProperty("subagentId");
+    expect(fromOddSubagent).toHaveProperty("subagentId", "");
+  });
+
   it.each([[7], [null], [""], ["x".repeat(5000)], ["\ud800"]])("drops an odd turn ID instead of the question", async (turnId) => {
     fakePtys([{ exit: 0, stdout: '{"answer":"allow"}' }]);
     const result = await run(PERMISSION_SCRIPT, JSON.stringify({ ...bashRequest, turn_id: turnId }), {
@@ -551,10 +564,23 @@ describe("choux_agent_state.py", () => {
     expect(received[0].body.data).toMatchObject({ event: name, turnId: "turn-1", pane: "%3", tmuxServer: "/tmp/tmux,4242" });
   });
 
-  it("claims no turn or tmux server it was not given", async () => {
+  it.each(["PermissionRequest", "SubagentStart", "SubagentStop"])("names the subagent %s belongs to", async (name) => {
+    const { received } = await report({ ...promptEvent, hook_event_name: name, agent_id: "thread-2", agent_type: "worker" });
+
+    expect(received[0].body.data).toMatchObject({ event: name, agentSessionId: "codex-session-1", subagentId: "thread-2" });
+  });
+
+  it("still says that a subagent reported when its ID is odd", async () => {
+    const { received } = await report({ ...promptEvent, hook_event_name: "SubagentStop", agent_id: 7 });
+
+    expect(received[0].body.data).toHaveProperty("subagentId", "");
+  });
+
+  it("claims no turn, subagent or tmux server it was not given", async () => {
     const { received } = await report({ ...promptEvent, hook_event_name: "SessionEnd" }, { TMUX: "garbage" });
 
     expect(received[0].body.data).not.toHaveProperty("turnId");
+    expect(received[0].body.data).not.toHaveProperty("subagentId");
     expect(received[0].body.data).not.toHaveProperty("tmuxServer");
   });
 

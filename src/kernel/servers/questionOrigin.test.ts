@@ -10,6 +10,7 @@ const complete = {
   permissionId: "per_1",
   pane: "%3",
   tmuxServer: "/tmp/tmux-1000/default,4242",
+  subagentId: "sub_1",
   at: 1785510777123,
 };
 
@@ -36,6 +37,13 @@ describe("questionOrigin", () => {
     for (const malformed of ["", 7, null, {}, ["x"]]) {
       expect(questionOrigin({ ...complete, [field]: malformed })).toEqual({ ...complete, [field]: undefined });
     }
+  });
+
+  it("remembers that a subagent asked when its ID is unusable", () => {
+    for (const malformed of ["", 7, {}, ["x"]]) {
+      expect(questionOrigin({ ...complete, subagentId: malformed })).toEqual({ ...complete, subagentId: undefined, fromUnidentifiedSubagent: true });
+    }
+    expect(questionOrigin({ ...complete, subagentId: null })).toEqual({ ...complete, subagentId: undefined });
   });
 
   it("drops only a malformed timestamp", () => {

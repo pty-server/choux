@@ -177,8 +177,8 @@ function questionBody(permission, metadata, patterns, cwd) {
   return { title: "OpenCode permission request", message: parts.join("\n"), blocks: [] };
 }
 
-/** Lets Choux withdraw the question when the state reporter says this same tool call
- * settled - the request was answered in OpenCode's own dialog instead. */
+/** Lets Choux withdraw the question when the state reporter says this same request was
+ * settled - it was answered in OpenCode's own dialog instead. */
 function originFor(permission, askedAt) {
   const origin = {
     agent: "opencode",

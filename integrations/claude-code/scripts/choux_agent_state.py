@@ -117,6 +117,10 @@ def tmux_server() -> str | None:
     return None if socket_and_pid is None else identifier(socket_and_pid[1])
 
 
+def subagent_may_still_run(request: dict[str, Any]) -> bool:
+    return request.get("hook_event_name") == "SubagentStop" and not request.get("model")
+
+
 def state_for(request: dict[str, Any]) -> dict[str, Any]:
     data: dict[str, Any] = {
         "agent": "claude-code",
@@ -137,6 +141,9 @@ def state_for(request: dict[str, Any]) -> dict[str, Any]:
     ):
         if isinstance(value, str) and value:
             data[key] = value
+    if request.get("agent_id") is not None:
+        subagent = None if subagent_may_still_run(request) else identifier(request["agent_id"])
+        data["subagentId"] = subagent or ""
     return data
 
 

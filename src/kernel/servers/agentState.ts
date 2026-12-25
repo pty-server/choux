@@ -98,6 +98,7 @@ export function reduceAgentState(
         subagents: data.tool === "Task" ? carried.subagents + 1 : carried.subagents,
       };
     case "PostToolUse":
+    case "PermissionDenied":
     case "PostCompact":
       return { ...fresh, activity: "busy" };
     case "PermissionRequest":

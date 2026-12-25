@@ -5,11 +5,15 @@ function nonEmptyText(value: unknown): string | undefined {
 }
 
 export function sourceIdentity(reported: object): SourceIdentity {
-  const { turnId, permissionId, tmuxServer }: Record<string, unknown> = { ...reported };
+  const { turnId, permissionId, tmuxServer, subagentId }: Record<string, unknown> = { ...reported };
+  const reportingSubagent = nonEmptyText(subagentId);
+  const reportedByMainAgent = subagentId === undefined || subagentId === null;
   return {
     turnId: nonEmptyText(turnId),
     permissionId: nonEmptyText(permissionId),
     tmuxServer: nonEmptyText(tmuxServer),
+    subagentId: reportingSubagent,
+    ...(reportedByMainAgent || reportingSubagent !== undefined ? {} : { fromUnidentifiedSubagent: true }),
   };
 }
 

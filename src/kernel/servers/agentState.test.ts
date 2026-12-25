@@ -40,6 +40,7 @@ describe("parseAgentStateData", () => {
     turnId: "turn_1",
     permissionId: "per_1",
     tmuxServer: "/tmp/tmux-1000/default,4242",
+    subagentId: "sub_1",
     permissionDecision: "denied",
   };
 
@@ -60,6 +61,10 @@ describe("parseAgentStateData", () => {
     }
   });
 
+  it("remembers that a subagent reported when its ID is unusable", () => {
+    expect(parseAgentStateData({ ...withIdentity, subagentId: 7 })).toEqual({ ...withIdentity, subagentId: undefined, fromUnidentifiedSubagent: true });
+  });
+
   it("does not read an unknown decision as an approval", () => {
     expect(parseAgentStateData({ ...withIdentity, permissionDecision: "allow" })?.permissionDecision).toBeUndefined();
   });
@@ -75,13 +80,37 @@ describe("reduceAgentState", () => {
     expect(reduce(undefined, "Stop", 10, { pane: "%3", tmuxServer: "/tmp/a,1" })).toMatchObject({ pane: "%3", tmuxServer: "/tmp/a,1" });
   });
 
-  it("changes no activity because a report carries a decision", () => {
-    const waiting = reduce(undefined, "PermissionRequest", 10, { tool: "Bash" });
-    for (const [name, permissionDecision] of [["PermissionDenied", "denied"], ["PreToolUse", "approved"]] as const) {
-      expect(reduce(waiting, name, 20, { permissionDecision, permissionId: "per_1" })?.activity).toBe(reduce(waiting, name, 20)?.activity);
-    }
+  it.each([["with an explicit decision", { permissionDecision: "denied", permissionId: "per_1" }], ["from older hooks", {}]])("returns to work after a denial %s", (_case, decision) => {
+    const waiting = reduce(undefined, "PermissionRequest", 10, { tool: "Bash", detail: "npm test", message: "Allow?" });
+
+    expect(reduce(waiting, "PermissionDenied", 20, decision)).toMatchObject({
+      activity: "busy",
+      tool: undefined,
+      detail: undefined,
+      message: undefined,
+      updatedAt: 20,
+    });
   });
 
+  it("resumes the approved tool", () => {
+    const waiting = reduce(undefined, "PermissionRequest", 10, { tool: "Bash", detail: "npm test", message: "Allow?" });
+    const resumed = reduce(waiting, "PreToolUse", 20, { tool: "Bash", detail: "npm test", permissionDecision: "approved", permissionId: "per_1" });
+
+    expect(resumed).toMatchObject({ activity: "tool", tool: "Bash", detail: "npm test", message: undefined });
+  });
+
+  it("resumes an approved subagent without counting it again", () => {
+    const started = reduce(undefined, "PreToolUse", 10, { tool: "Task" });
+    const waiting = reduce(started, "PermissionRequest", 20, { tool: "Task", message: "Allow?" });
+
+    expect(reduce(waiting, "PostToolUse", 30, { tool: "Task", permissionDecision: "approved" })).toMatchObject({ activity: "busy", subagents: 1 });
+  });
+
+  it.each([["PermissionDenied", "denied"], ["PreToolUse", "approved"]])("does not let a %s from before the current wait clear it", (name, permissionDecision) => {
+    const waiting = reduce(undefined, "PermissionRequest", 30, { tool: "Bash" });
+
+    expect(reduce(waiting, name, 20, { permissionDecision })).toBe(waiting);
+  });
 
   it("starts idle and records the reporting pane", () => {
     const state = reduce(undefined, "SessionStart", 10, { pane: "%3", cwd: "/repo" });

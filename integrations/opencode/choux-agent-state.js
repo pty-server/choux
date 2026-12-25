@@ -160,7 +160,7 @@ export const ChouxAgentState = async ({ directory }) => {
     report({ event: "PermissionRequest", agentSessionId: request.sessionID, permissionId, toolUseId: callId, tool, detail });
   };
 
-  /** Answered in OpenCode's own dialog instead of ours - report the tool call settled
+  /** Answered in OpenCode's own dialog instead of ours - report the request settled
    * so Choux withdraws the question it still has open for it. */
   const permissionReplied = (properties) => {
     const permissionId = identifier(properties.requestID ?? properties.permissionID);
