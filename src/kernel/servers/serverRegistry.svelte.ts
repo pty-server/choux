@@ -20,13 +20,12 @@ import { tokenStore } from "../storage/tokenStore";
 import { agentStateKey, agentStatePane } from "../../registry/agentStateKey";
 import { incompatibleServerMessage } from "../../registry/protocolSupport";
 import { connectionIdentity, sameTransport, serverAddressProblem, type ServerTransport } from "../../registry/serverTransport";
+import { createPendingDecisions, decisionId } from "./pendingDecisions.svelte";
 import { isAgentStateData, reduceAgentState, sweepAgentStates, type AgentStateData } from "./agentState";
 import type {
-  PendingQuestion,
   QuestionBlock,
   QuestionOption,
   QuestionOrigin,
-  QuestionResponse,
   ServerConn,
   ServerRegistry,
 } from "../../registry/types";
@@ -246,33 +245,9 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
   );
   const pollIntervalMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
   const questionsEnabled = deps.questionsEnabled ?? (() => true);
-  let pendingQuestions = $state<PendingQuestion[]>([]);
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Local connection callbacks are non-reactive bookkeeping.
-  const questionReplies = new Map<string, (response: QuestionResponse) => boolean>();
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Timer handles are non-reactive bookkeeping.
-  const questionTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const decisions = createPendingDecisions();
   let defaultServerId = $state<string | undefined>(undefined);
   let loadGeneration = 0;
-
-  const removeQuestion = (id: string): void => {
-    const timer = questionTimers.get(id);
-    if (timer !== undefined) clearTimeout(timer);
-    questionTimers.delete(id);
-    questionReplies.delete(id);
-    pendingQuestions = pendingQuestions.filter((question) => question.id !== id);
-  };
-
-  const removeQuestionsForServer = (serverId: string): void => {
-    for (const question of pendingQuestions) {
-      if (question.serverId === serverId) removeQuestion(question.id);
-    }
-  };
-
-  const removeQuestionsForSession = (serverId: string, sessionId: string): void => {
-    for (const question of pendingQuestions) {
-      if (question.serverId === serverId && question.sessionId === sessionId) removeQuestion(question.id);
-    }
-  };
 
   /** An agent that reports work after asking answered its own question elsewhere - a
    * permission dialog in its IDE, say. Withdraw ours so the sender stops waiting.
@@ -287,12 +262,11 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
     const runEnded = RUN_END_EVENTS.has(data.event);
     const answeredToolUseId = runEnded ? undefined : data.toolUseId;
     if (!runEnded && (answeredToolUseId === undefined || !TOOL_SETTLED_EVENTS.has(data.event))) return;
-    for (const question of pendingQuestions) {
-      if (question.serverId !== serverId || question.origin?.agentSessionId !== agentSessionId) continue;
-      if (!runEnded && question.origin?.toolUseId !== answeredToolUseId) continue;
-      questionReplies.get(question.id)?.({ cancelled: true });
-      removeQuestion(question.id);
-    }
+    decisions.withdraw((question) => (
+      question.serverId === serverId
+      && question.origin?.agentSessionId === agentSessionId
+      && (runEnded || question.origin?.toolUseId === answeredToolUseId)
+    ));
   };
 
   function startController(config: ServerConfig): void {
@@ -356,16 +330,16 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
         return;
       }
       if (event.type === "choux.question" && requestId !== undefined && ttl !== undefined && isQuestionData(event.data)) {
+        const id = decisionId(config.id, requestId);
+        if (decisions.isKnown(id)) return;
         if (!questionsEnabled()) {
-          eventStream?.reply(requestId, { type: "choux.question.answer", data: { cancelled: true } });
+          void eventStream?.reply(requestId, { type: "choux.question.answer", data: { cancelled: true } });
           notifyAttention(event.sessionId, waitingPane(event.sessionId));
           return;
         }
-        const id = `${config.id}:${requestId}`;
-        if (pendingQuestions.some((question) => question.id === id)) return;
-        const wasEmpty = pendingQuestions.length === 0;
+        const wasIdle = !decisions.awaitsAnswer;
         const origin = questionOrigin(event.data.origin);
-        const question: PendingQuestion = {
+        decisions.add({
           id,
           serverId: config.id,
           serverLabel: conn.config.label,
@@ -378,18 +352,13 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
           blocks: questionBlocks(event.data.blocks),
           ...(origin === undefined ? {} : { origin }),
           ...(ttl > 0 ? { expiresAt: Date.now() + ttl * 1000, ttlMs: ttl * 1000 } : {}),
-        };
-        pendingQuestions = [...pendingQuestions, question];
-        // Questions are displayed one at a time. Do not ask for attention for a
-        // later queued question while the user is already answering one.
-        if (wasEmpty) notifyAttention(event.sessionId, waitingPane(event.sessionId));
-        questionReplies.set(id, (response) => eventStream?.reply(requestId, {
+        }, async (response) => eventStream?.reply(requestId, {
           type: "choux.question.answer",
           data: response,
-        }) ?? false);
-        if (ttl > 0) {
-          questionTimers.set(id, setTimeout(() => removeQuestion(id), ttl * 1000));
-        }
+        }) ?? "unsent");
+        // Questions are displayed one at a time. Do not ask for attention for a
+        // later queued question while the user is already answering one.
+        if (wasIdle) notifyAttention(event.sessionId, waitingPane(event.sessionId));
         return;
       }
       if (event.type === "session.title" && isTitleEvent(event.data)) {
@@ -421,7 +390,7 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
       }
       if (event.type === "session.exited" && isExitedEvent(event.data)) {
         const exited = event.data;
-        removeQuestionsForSession(config.id, event.sessionId);
+        decisions.dropSession(config.id, event.sessionId);
         const remaining = Object.entries(conn.agentStates).filter(([, state]) => state.sessionId !== event.sessionId);
         if (remaining.length !== Object.keys(conn.agentStates).length) conn.agentStates = Object.fromEntries(remaining);
         const session = conn.sessions.find((candidate) => candidate.id === event.sessionId);
@@ -455,12 +424,15 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
         token,
         createSocket,
         onEvent: handleEvent,
-        onReconnect: () => void poll(),
+        onReconnect: () => {
+          decisions.releaseWithdrawnSenders(config.id);
+          void poll();
+        },
       });
     };
 
     const closeEventStream = (): void => {
-      removeQuestionsForServer(config.id);
+      decisions.dropServer(config.id);
       eventStream?.close();
       eventStream = undefined;
     };
@@ -609,7 +581,7 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
       return "degraded";
     },
     get pendingQuestions() {
-      return pendingQuestions;
+      return decisions.questions;
     },
     get(id) {
       return conns.get(id);
@@ -693,12 +665,10 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
       return controller.exec(sessionId, body);
     },
     answerQuestion(id, response) {
-      const question = pendingQuestions.find((candidate) => candidate.id === id);
-      const reply = questionReplies.get(id);
-      if (!question || !reply) return { ok: false, error: "This question is no longer available." };
-      if (!reply(response)) return { ok: false, error: "Unable to send the answer. Reconnect to the server and try again." };
-      removeQuestion(id);
-      return { ok: true };
+      return decisions.submit(id, response);
+    },
+    dismissUncertainQuestion(id) {
+      decisions.dismiss(id);
     },
   };
 }

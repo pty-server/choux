@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventStreamController } from "./events";
-import type { EventSocket } from "./events";
+import type { EventSocket, ReplyDelivery, ReportDelivery } from "./events";
 
 class MockEventSocket implements EventSocket {
   readyState = 0;
@@ -61,7 +61,7 @@ describe("EventStreamController", () => {
     ]);
   });
 
-  it("preserves request metadata and sends a correlated reply", () => {
+  it("preserves request metadata and sends a correlated reply", async () => {
     const sockets: MockEventSocket[] = [];
     const received: unknown[] = [];
     const controller = new EventStreamController({
@@ -90,10 +90,10 @@ describe("EventStreamController", () => {
       ttl: 30,
       event: { sessionId: "session-1", type: "choux.question", data: {} },
     }]);
-    expect(controller.reply("request-1", {
+    expect(await controller.reply("request-1", {
       type: "choux.question.answer",
       data: { answer: "allow" },
-    })).toBe(true);
+    })).toBe("sent");
     expect(socket.sent).toEqual([JSON.stringify({
       t: "event.reply",
       requestId: "request-1",
@@ -156,5 +156,79 @@ describe("EventStreamController", () => {
 
     sockets[1]?.onmessage?.({ data: "{}" });
     expect(onReconnect).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("EventStreamController reply delivery", () => {
+  const answer = { type: "choux.question.answer", data: { answer: "allow" } };
+
+  class ReportingSocket extends MockEventSocket {
+    override readyState = 1;
+    settle: ReportDelivery = () => {};
+
+    sendReportingDelivery(_data: string, report: ReportDelivery): void {
+      this.settle = report;
+    }
+  }
+
+  function connect<Socket extends MockEventSocket>(socket: Socket) {
+    const controller = new EventStreamController({
+      baseUrl: "http://example.test",
+      createSocket: () => socket,
+      onEvent: () => {},
+    });
+    return { controller, socket };
+  }
+
+  it("sends nothing while the socket is not open", async () => {
+    const { controller, socket } = connect(new MockEventSocket());
+    expect(await controller.reply("request-1", answer)).toBe("unsent");
+    expect(socket.sent).toEqual([]);
+  });
+
+  it("reports a socket that refuses the write as unsent", async () => {
+    const socket = new MockEventSocket();
+    socket.readyState = 1;
+    socket.send = () => {
+      throw new Error("InvalidStateError");
+    };
+    expect(await connect(socket).controller.reply("request-1", answer)).toBe("unsent");
+  });
+
+  it.each<ReplyDelivery>(["sent", "unsent", "uncertain"])("passes on a delivery the socket reports as %s", async (delivery) => {
+    const { controller, socket } = connect(new ReportingSocket());
+    const reply = controller.reply("request-1", answer);
+    socket.settle(delivery);
+    expect(await reply).toBe(delivery);
+    expect(socket.sent).toEqual([]);
+  });
+
+  it("keeps a result reported just before the socket fails, then reconnects", async () => {
+    vi.useFakeTimers();
+    const socket = new ReportingSocket();
+    const createSocket = vi.fn(() => socket);
+    const controller = new EventStreamController({ baseUrl: "http://example.test", createSocket, onEvent: () => {}, random: () => 0 });
+    const reply = controller.reply("request-1", answer);
+
+    socket.settle("unsent");
+    socket.onerror?.(new Error("The ptys socket is closed."));
+
+    expect(await reply).toBe("unsent");
+    await vi.advanceTimersByTimeAsync(250);
+    expect(createSocket).toHaveBeenCalledTimes(2);
+    controller.close();
+  });
+
+  it.each<[string, (parts: { controller: EventStreamController; socket: ReportingSocket }) => void]>([
+    ["closes", ({ socket }) => socket.onclose?.({ code: 1006, reason: "dropped" })],
+    ["fails", ({ socket }) => socket.onerror?.(new Error("dropped"))],
+    ["is closed with its stream", ({ controller }) => controller.close()],
+  ])("stops waiting for a reply in flight when the socket %s", async (_cause, lose) => {
+    vi.useFakeTimers();
+    const parts = connect(new ReportingSocket());
+    const reply = parts.controller.reply("request-1", answer);
+    lose(parts);
+    expect(await reply).toBe("uncertain");
+    parts.controller.close();
   });
 });

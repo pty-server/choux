@@ -463,6 +463,63 @@ describe("painting", () => {
   });
 });
 
+describe("a control that replaces another", () => {
+  const CANCEL = "cancel";
+  const DISMISS = "dismiss";
+
+  it("ignores the rest of the click burst that replaced it", () => {
+    showSettled("A");
+    expect(press(CANCEL)).toBe("A");
+    guard.controlReplacedBy(DISMISS);
+    wait(300);
+    expect(press(DISMISS, 2)).toBeUndefined();
+    wait(300);
+    expect(press(DISMISS, 3)).toBeUndefined();
+  });
+
+  it("ignores a press that began on the control it replaced", () => {
+    showSettled("A");
+    pointerDown(CANCEL);
+    guard.controlReplacedBy(DISMISS);
+    wait(2_000);
+    guard.pointerUp({ isPrimary: true });
+    expect(click(DISMISS)).toBeUndefined();
+  });
+
+  it("ignores a held key and one pressed before it settled", () => {
+    showSettled("A");
+    keyDown("Enter", CANCEL);
+    expect(click(CANCEL, 0)).toBe("A");
+    guard.controlReplacedBy(DISMISS);
+    wait(2_000);
+    keyDown("Enter", DISMISS, { repeat: true });
+    expect(click(DISMISS, 0)).toBeUndefined();
+    keyUp("Enter");
+
+    guard.controlReplacedBy(DISMISS);
+    keyDown("Enter", DISMISS);
+    expect(click(DISMISS, 0)).toBeUndefined();
+  });
+
+  it("accepts a fresh press, key or assistive click once settled", () => {
+    showSettled("A");
+    guard.controlReplacedBy(DISMISS);
+    expect(assistiveClick(DISMISS)).toBeUndefined();
+    wait(SETTLE_MS);
+    expect(assistiveClick(DISMISS)).toBe("A");
+    expect(press(DISMISS)).toBe("A");
+    wait(SETTLE_MS + 1);
+    keyDown("Enter", DISMISS);
+    expect(click(DISMISS, 0)).toBe("A");
+  });
+
+  it("does not hold back the other controls", () => {
+    showSettled("A");
+    guard.controlReplacedBy(DISMISS);
+    expect(press(ALLOW)).toBe("A");
+  });
+});
+
 describe("show", () => {
   it("keeps a gesture in progress when the same question is shown again", () => {
     showSettled("A");

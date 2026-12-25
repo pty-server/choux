@@ -10,18 +10,21 @@
   import sql from "svelte-highlight/languages/sql";
   import "svelte-highlight/styles/github-dark.css";
   import { commandSegments, type CommandLanguage } from "./heredoc";
+  import { deliveryMessage } from "./deliveryMessage";
   import { createQuestionGestureGuard, wrapIndex } from "./questionGesture";
-  import type { PendingQuestion, QuestionResponseResult } from "../../registry/types";
+  import type { PendingQuestion, QuestionResponse, QuestionResponseResult } from "../../registry/types";
 
   interface Props {
     question: PendingQuestion | undefined;
     queued?: number;
-    onRespond: (id: string, response: { answer: string; note?: string } | { cancelled: true; note?: string }) => QuestionResponseResult;
+    unconfirmed?: number;
+    onRespond: (id: string, response: QuestionResponse) => Promise<QuestionResponseResult>;
+    onDismiss: (id: string) => void;
   }
 
   const GRAMMARS: Partial<Record<CommandLanguage, typeof bash>> = { bash, python, javascript, ruby, perl, php, sql };
 
-  let { question, queued = 0, onRespond }: Props = $props();
+  let { question, queued = 0, unconfirmed = 0, onRespond, onDismiss }: Props = $props();
   let note = $state("");
   let error = $state("");
   let overlay = $state<HTMLDivElement>();
@@ -31,6 +34,8 @@
 
   const showsDiff = $derived(question?.blocks.some((block) => block.kind === "diff") === true);
   const questionId = $derived(question?.id);
+  const answerable = $derived(question?.status === "pending");
+  const uncertain = $derived(question?.status === "uncertain");
   const deadline = $derived(question?.expiresAt);
   const remainingMs = $derived(deadline === undefined ? undefined : Math.max(0, deadline - now));
   const remainingFraction = $derived(
@@ -54,6 +59,10 @@
       return;
     }
     return afterNextPaint(() => guard.painted(shownId));
+  });
+
+  $effect(() => {
+    if (uncertain) guard.controlReplacedBy("dismiss");
   });
 
   function afterNextPaint(callback: () => void): () => void {
@@ -115,11 +124,26 @@
     return value || undefined;
   }
 
-  function respond(event: MouseEvent, control: string, response: { answer: string } | { cancelled: true }): void {
-    const answeredId = guard.activate({ control, clickCount: event.detail });
-    if (answeredId === undefined || answeredId !== questionId) return;
-    const result = onRespond(answeredId, { ...response, ...(normalizedNote() === undefined ? {} : { note: normalizedNote() }) });
-    error = result.ok ? "" : result.error;
+  function activatedQuestion(event: MouseEvent, control: string): string | undefined {
+    const activatedId = guard.activate({ control, clickCount: event.detail });
+    return activatedId === questionId ? activatedId : undefined;
+  }
+
+  async function respond(event: MouseEvent, control: string, response: { answer: string } | { cancelled: true }): Promise<void> {
+    const answeredId = activatedQuestion(event, control);
+    if (answeredId === undefined || !answerable) return;
+    error = "";
+    const result = await onRespond(answeredId, { ...response, ...(normalizedNote() === undefined ? {} : { note: normalizedNote() }) });
+    if (answeredId === questionId) error = result.ok ? "" : result.error;
+  }
+
+  function cancelOrDismiss(event: MouseEvent): void {
+    if (!uncertain) {
+      void respond(event, "cancel", { cancelled: true });
+      return;
+    }
+    const dismissedId = activatedQuestion(event, "dismiss");
+    if (dismissedId !== undefined) onDismiss(dismissedId);
   }
 
   function tabStops(container: HTMLElement): HTMLElement[] {
@@ -168,18 +192,21 @@
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="question-title"
-        aria-describedby="question-message"
+        aria-describedby={["question-message", uncertain && "question-delivery", unconfirmed > 0 && "question-unconfirmed"].filter(Boolean).join(" ")}
         tabindex="-1"
         {@attach focusWithoutScrolling}
         onkeydown={navigateByKey}
       >
-        {#if remainingMs !== undefined}
+        {#if remainingMs !== undefined && !uncertain}
           <div class="countdown" role="timer" aria-label="Time left to answer">
             <div class="bar" style:width="{remainingFraction * 100}%"></div>
           </div>
         {/if}
         <div class="source">
           <span>{question.serverLabel} · {question.sessionLabel}</span>
+          {#if unconfirmed > 0}
+            <span id="question-unconfirmed" class="queued unconfirmed">{unconfirmed} {unconfirmed === 1 ? "answer" : "answers"} unconfirmed</span>
+          {/if}
           {#if queued > 0}<span class="queued">{queued} more waiting</span>{/if}
         </div>
         <h2 id="question-title">{question.title || "Question"}</h2>
@@ -228,7 +255,7 @@
         {/if}
         <div class="options" aria-label="Answer options">
           {#each question.options as option (option.id)}
-            <button type="button" class="option" data-question-control="option:{option.id}" onclick={(event) => respond(event, `option:${option.id}`, { answer: option.id })}>
+            <button type="button" class="option" aria-disabled={!answerable} data-question-control="option:{option.id}" onclick={(event) => respond(event, `option:${option.id}`, { answer: option.id })}>
               <span>{option.label}</span>
               {#if option.description}<small>{option.description}</small>{/if}
               {#if option.preview}<pre class="preview">{option.preview}</pre>{/if}
@@ -238,15 +265,22 @@
         {#if question.notes}
           <label>
             Add a note <span>(optional)</span>
-            <textarea bind:value={note} rows="3" placeholder="Add context for the requester"></textarea>
+            <textarea bind:value={note} readonly={!answerable} rows="3" placeholder="Add context for the requester"></textarea>
           </label>
         {/if}
-        {#if error}<p class="error" role="alert">{error}</p>{/if}
+        {#if error && answerable}<p class="error" role="alert">{error}</p>{/if}
         <div class="actions">
-          {#if remainingMs !== undefined}
+          <p id="question-delivery" class="delivery" class:uncertain role="status">{deliveryMessage(question)}</p>
+          {#if remainingMs !== undefined && !uncertain}
             <span class="remaining">{Math.ceil(remainingMs / 1000)}s left</span>
           {/if}
-          <button type="button" class="cancel" data-question-control="cancel" onclick={(event) => respond(event, "cancel", { cancelled: true })}>Cancel request</button>
+          <button
+            type="button"
+            class="cancel"
+            aria-disabled={!answerable && !uncertain}
+            data-question-control={uncertain ? "dismiss" : "cancel"}
+            onclick={cancelOrDismiss}
+          >{uncertain ? "Dismiss" : "Cancel request"}</button>
         </div>
       </div>
     {/key}
@@ -282,6 +316,7 @@
   .options { flex: 0 0 auto; max-height: 40dvh; display: grid; align-content: start; gap: var(--sp-2); padding-right: var(--sp-1); overflow-y: auto; }
   .option { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: var(--sp-2) var(--sp-3); color: var(--fg); text-align: left; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; }
   .option:hover, .option:focus-visible { border-color: var(--accent); }
+  [aria-disabled="true"] { opacity: 0.55; cursor: default; }
   .option:focus-visible, .cancel:focus-visible, .scrollable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .preview { margin: var(--sp-1) 0 0; padding: var(--sp-2); color: var(--fg-dim); font: inherit; font-size: 0.8rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 3px; }
   small, label span { color: var(--fg-dim); }
@@ -291,7 +326,9 @@
   .countdown { height: 3px; margin: calc(var(--sp-4) * -1) calc(var(--sp-4) * -1) 0; background: var(--border); border-radius: 3px 3px 0 0; overflow: hidden; }
   .bar { height: 100%; background: var(--accent); transition: width 250ms linear; }
   .actions { position: sticky; bottom: calc(var(--sp-4) * -1); flex: 0 0 auto; margin: 0 calc(var(--sp-4) * -1) calc(var(--sp-4) * -1); padding: var(--sp-2) var(--sp-4) var(--sp-4); background: var(--bg-elevated); display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-3); }
-  .remaining { color: var(--fg-dim); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
-  .cancel { padding: var(--sp-1) var(--sp-3); color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 3px; cursor: pointer; }
+  .delivery { flex: 1 1 auto; min-width: 0; color: var(--fg-dim); font-size: 0.8rem; line-height: 1.4; overflow-wrap: anywhere; }
+  .delivery.uncertain, .unconfirmed { color: var(--status-warn); }
+  .remaining { flex: 0 0 auto; color: var(--fg-dim); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+  .cancel { flex: 0 0 auto; padding: var(--sp-1) var(--sp-3); color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 3px; cursor: pointer; }
   .error { color: var(--status-offline); font-size: 0.85rem; }
 </style>

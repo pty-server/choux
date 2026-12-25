@@ -68,6 +68,10 @@ Send `origin` with the question to let Choux resolve that:
 - reports `Stop`, `SessionEnd` or `SessionStart`: the run is over, so nothing it
   asked is still awaited.
 
+If the user's own answer is already being sent at that moment, Choux lets it
+finish and sends the cancelled reply only when that answer was not sent or its
+delivery is unknown. Ptys accepts whichever reply reaches it first.
+
 Nothing else withdraws a question. An agent asking about several tool calls at
 once keeps every one of them queued, and each is answered in turn; a report that
 the run merely moved on is not treated as an answer, because the run may be

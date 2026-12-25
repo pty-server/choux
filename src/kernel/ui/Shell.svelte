@@ -241,6 +241,8 @@
     && protocolMismatch(clientProtocolVersion, serverProtocolVersion),
   );
   let activeQuestion = $derived(serverRegistry.pendingQuestions[0]);
+  let otherQuestions = $derived(serverRegistry.pendingQuestions.slice(1));
+  let unconfirmedCount = $derived(otherQuestions.filter((question) => question.status === "uncertain").length);
 
 </script>
 
@@ -365,8 +367,10 @@
   />
   <QuestionDialog
     question={activeQuestion}
-    queued={serverRegistry.pendingQuestions.length - 1}
+    queued={otherQuestions.length - unconfirmedCount}
+    unconfirmed={unconfirmedCount}
     onRespond={(id, response) => serverRegistry.answerQuestion(id, response)}
+    onDismiss={(id) => serverRegistry.dismissUncertainQuestion(id)}
   />
 </div>
 

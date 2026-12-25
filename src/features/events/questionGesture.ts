@@ -36,6 +36,7 @@ interface Gesture {
 export interface QuestionGestureGuard {
   show(questionId: string | undefined): void;
   painted(questionId: string): void;
+  controlReplacedBy(control: string): void;
   windowFocused(): void;
   windowBlurred(): void;
   pointerDown(press: PointerPress): void;
@@ -54,11 +55,17 @@ export function createQuestionGestureGuard(now: () => number): QuestionGestureGu
   let focusedAt = -Infinity;
   let gesture: Gesture | undefined;
   let lastPressAt = -Infinity;
+  let burstBeganAt = -Infinity;
   let burstBeganOnSettledQuestion = false;
   let pressesOnQuestion = 0;
+  let replacement: { readonly control: string; readonly at: number } | undefined;
 
   const elapsedSince = (time: number): number => now() - time;
   const questionSettled = (): boolean => paintedAt !== undefined && elapsedSince(paintedAt) >= SETTLE_MS;
+
+  function settledControl(control: string | undefined, pressedAt: number): boolean {
+    return replacement === undefined || replacement.control !== control || pressedAt - replacement.at >= SETTLE_MS;
+  }
 
   function release(source: string): void {
     if (gesture?.source === source) gesture.releasedAt = now();
@@ -86,11 +93,16 @@ export function createQuestionGestureGuard(now: () => number): QuestionGestureGu
       paintedAt = undefined;
       burstBeganOnSettledQuestion = false;
       pressesOnQuestion = 0;
+      replacement = undefined;
       discardGesture();
     },
 
     painted(questionId) {
       if (questionId === shownId) paintedAt ??= now();
+    },
+
+    controlReplacedBy(control) {
+      replacement = { control, at: now() };
     },
 
     windowFocused() {
@@ -105,10 +117,14 @@ export function createQuestionGestureGuard(now: () => number): QuestionGestureGu
 
     pointerDown({ control, button, isPrimary }) {
       if (!isPrimary) return;
-      if (elapsedSince(lastPressAt) > SETTLE_MS) burstBeganOnSettledQuestion = questionSettled();
+      if (elapsedSince(lastPressAt) > SETTLE_MS) {
+        burstBeganAt = now();
+        burstBeganOnSettledQuestion = questionSettled();
+      }
       lastPressAt = now();
       pressesOnQuestion += 1;
-      gesture = { source: POINTER, control, usable: button === 0 && burstBeganOnSettledQuestion };
+      const usable = button === 0 && burstBeganOnSettledQuestion && settledControl(control, burstBeganAt);
+      gesture = { source: POINTER, control, usable };
     },
 
     pointerUp({ isPrimary }) {
@@ -129,7 +145,8 @@ export function createQuestionGestureGuard(now: () => number): QuestionGestureGu
       const continuesGesture = alreadyHeld && gesture?.source === source && gesture.releasedAt === undefined;
       if (continuesGesture) return;
       const windowSettled = elapsedSince(focusedAt) >= SETTLE_MS;
-      gesture = { source, control, usable: !alreadyHeld && !isComposing && windowSettled && questionSettled() };
+      const usable = !alreadyHeld && !isComposing && windowSettled && questionSettled() && settledControl(control, now());
+      gesture = { source, control, usable };
     },
 
     keyUp({ key, code }) {
@@ -148,7 +165,7 @@ export function createQuestionGestureGuard(now: () => number): QuestionGestureGu
 
     activate({ control, clickCount }) {
       if (gesture === undefined || !producedByGesture(gesture, clickCount)) {
-        return questionSettled() ? shownId : undefined;
+        return questionSettled() && settledControl(control, now()) ? shownId : undefined;
       }
       const accepted = gesture.usable && gesture.control === control && clickCount <= pressesOnQuestion;
       gesture.usable = false;

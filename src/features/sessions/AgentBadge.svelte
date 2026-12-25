@@ -30,7 +30,7 @@
   let agent = $derived(detectAgent(session) ?? state?.agent);
   let awaitingApproval = $derived(
     serverRegistry.pendingQuestions.some(
-      (question) => question.serverId === serverId && question.sessionId === session.id,
+      (question) => question.status === "pending" && question.serverId === serverId && question.sessionId === session.id,
     ),
   );
 

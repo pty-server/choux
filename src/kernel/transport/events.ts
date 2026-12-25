@@ -1,6 +1,9 @@
 import type { EventControl, EventEnvelope, EventInput } from "@pty-server/protocol";
 import { computeReconnectDelayMs } from "./attach";
 
+export type ReplyDelivery = "sent" | "unsent" | "uncertain";
+export type ReportDelivery = (delivery: ReplyDelivery) => void;
+
 /** Structural subset shared by browser WebSocket and test doubles. */
 export interface EventSocket {
   readonly readyState: number;
@@ -9,6 +12,7 @@ export interface EventSocket {
   onclose: ((event: { code: number; reason: string }) => void) | null;
   onerror: ((event: unknown) => void) | null;
   send(data: string): void;
+  sendReportingDelivery?(data: string, report: ReportDelivery): void;
   close(code?: number, reason?: string): void;
 }
 
@@ -79,6 +83,7 @@ export class EventStreamController {
   private reconnectAttempt = 0;
   private reconnectScheduled = false;
   private closed = false;
+  private interruptReplies: (() => void)[] = [];
 
   constructor(options: EventStreamOptions) {
     this.options = options;
@@ -95,17 +100,39 @@ export class EventStreamController {
     const socket = this.socket;
     this.socket = undefined;
     socket?.close();
+    this.interruptRepliesInFlight();
   }
 
-  reply(requestId: string, event: EventInput): boolean {
+  async reply(requestId: string, event: EventInput): Promise<ReplyDelivery> {
     const socket = this.socket;
-    if (this.closed || socket === undefined || socket.readyState !== 1) return false;
-    try {
-      socket.send(JSON.stringify({ t: "event.reply", requestId, event }));
-      return true;
-    } catch {
-      return false;
+    if (this.closed || socket === undefined || socket.readyState !== 1) return "unsent";
+    const frame = JSON.stringify({ t: "event.reply", requestId, event });
+    if (socket.sendReportingDelivery !== undefined) {
+      return this.uncertainIfInterrupted((report) => socket.sendReportingDelivery?.(frame, report));
     }
+    try {
+      socket.send(frame);
+      return "sent";
+    } catch {
+      return "unsent";
+    }
+  }
+
+  private uncertainIfInterrupted(send: (report: ReportDelivery) => void): Promise<ReplyDelivery> {
+    return new Promise((resolve) => {
+      const interrupt = (): void => resolve("uncertain");
+      this.interruptReplies.push(interrupt);
+      send((delivery) => {
+        this.interruptReplies = this.interruptReplies.filter((candidate) => candidate !== interrupt);
+        resolve(delivery);
+      });
+    });
+  }
+
+  private interruptRepliesInFlight(): void {
+    const interrupts = this.interruptReplies;
+    this.interruptReplies = [];
+    for (const interrupt of interrupts) interrupt();
   }
 
   private open(): void {
@@ -146,6 +173,7 @@ export class EventStreamController {
   }
 
   private scheduleReconnect(): void {
+    this.interruptRepliesInFlight();
     if (this.closed || this.reconnectScheduled) return;
     this.reconnectScheduled = true;
     const delay = computeReconnectDelayMs(this.reconnectAttempt++, this.options.random);

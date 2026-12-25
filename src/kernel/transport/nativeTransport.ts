@@ -1,7 +1,7 @@
 import { isTauriRuntime, type TauriInvoke } from "../storage/tokenStore";
 import type { ServerTransport } from "../../registry/serverTransport";
 import type { AttachSocket } from "./attach";
-import type { EventSocket } from "./events";
+import type { EventSocket, ReportDelivery } from "./events";
 
 export interface NativeHttpResponse {
   status: number;
@@ -87,6 +87,7 @@ export class NativeSocket implements AttachSocket, EventSocket {
 
   private connectionId: string | undefined;
   private closed = false;
+  private relayOpened = false;
   private unlisten: (() => void) | undefined;
 
   constructor(target: ServerTransport, path: string, protocols: string[]) {
@@ -97,6 +98,20 @@ export class NativeSocket implements AttachSocket, EventSocket {
     if (this.connectionId === undefined || this.readyState !== 1) return;
     const payload = typeof data === "string" ? { text: data } : { binary: bytesToBase64(data) };
     void invoke("ptys_socket_send", { connectionId: this.connectionId, ...payload }).catch((error) => this.fail(error));
+  }
+
+  sendReportingDelivery(text: string, report: ReportDelivery): void {
+    if (this.connectionId === undefined || this.readyState !== 1) {
+      report("unsent");
+      return;
+    }
+    invoke("ptys_socket_send", { connectionId: this.connectionId, text }).then(
+      () => report("sent"),
+      (error) => {
+        report("unsent");
+        this.fail(error);
+      },
+    );
   }
 
   close(code?: number, reason?: string): void {
@@ -126,17 +141,24 @@ export class NativeSocket implements AttachSocket, EventSocket {
         return;
       }
       this.connectionId = connectionId;
+      this.openWhenSendable();
     } catch (error) {
       this.fail(error);
     }
+  }
+
+  private openWhenSendable(): void {
+    if (!this.relayOpened || this.connectionId === undefined) return;
+    this.readyState = 1;
+    this.onopen?.();
   }
 
   private handle(event: NativeSocketEvent): void {
     if (this.closed && event.type !== "close") return;
     switch (event.type) {
       case "open":
-        this.readyState = 1;
-        this.onopen?.();
+        this.relayOpened = true;
+        this.openWhenSendable();
         return;
       case "text":
         this.onmessage?.({ data: event.data ?? "" });

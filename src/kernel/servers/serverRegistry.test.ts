@@ -6,7 +6,7 @@ import { AGENT_WAITING_STALE_MS } from "./agentState";
 import { createServerRegistry } from "./serverRegistry.svelte";
 import { addServer, putServer, tokenStore } from "../storage/serverConfigStore";
 import { resetIndexedDB } from "../storage/setup";
-import type { EventSocket } from "../transport/events";
+import type { EventSocket, ReportDelivery } from "../transport/events";
 
 type Client = ReturnType<typeof createApiClient>;
 
@@ -401,8 +401,8 @@ describe("server registry event stream", () => {
     expect(registry.pendingQuestions.map((question) => question.message)).toEqual(["Allow changes?", "Run tests?"]);
     expect(registry.pendingQuestions[0]).toMatchObject({ serverId: conn.config.id, serverLabel: "Local", sessionLabel: "Agent", notes: true });
     expect(onAttention).toHaveBeenCalledTimes(1);
-    expect(registry.answerQuestion(`${conn.config.id}:request-1`, { answer: "allow", note: "Only this file" })).toEqual({ ok: true });
-    expect(registry.answerQuestion(`${conn.config.id}:request-2`, { cancelled: true })).toEqual({ ok: true });
+    expect(await registry.answerQuestion(`${conn.config.id}:request-1`, { answer: "allow", note: "Only this file" })).toEqual({ ok: true });
+    expect(await registry.answerQuestion(`${conn.config.id}:request-2`, { cancelled: true })).toEqual({ ok: true });
     expect(registry.pendingQuestions).toEqual([]);
     expect(socket.sent.map((message) => JSON.parse(message))).toEqual([
       {
@@ -1267,5 +1267,246 @@ describe("server registry agent state", () => {
       { t: "event.reply", requestId: "request-1", event: { type: "choux.question.answer", data: { cancelled: true } } },
     ]);
     expect(onAttention).toHaveBeenCalledWith({ serverId: conn.config.id, sessionId: "session-1" });
+  });
+});
+
+describe("server registry question delivery", () => {
+  class ReportingSocket extends MockEventSocket {
+    override readyState = 1;
+    deliveries: ReportDelivery[] = [];
+
+    sendReportingDelivery(data: string, report: ReportDelivery): void {
+      this.sent.push(data);
+      this.deliveries.push(report);
+    }
+  }
+
+  const ask = (requestId: string, overrides: { ttl?: number; sessionId?: string } = {}): { data: string } => ({
+    data: JSON.stringify({
+      t: "event",
+      requestId,
+      ttl: overrides.ttl ?? 0,
+      event: {
+        sessionId: overrides.sessionId ?? "session-1",
+        type: "choux.question",
+        data: {
+          message: "Allow?",
+          options: [{ id: "allow", label: "Allow" }],
+          origin: { agent: "claude-code", agentSessionId: "agent-a", toolUseId: requestId },
+        },
+      },
+    }),
+  });
+
+  const settledElsewhere = (toolUseId: string): { data: string } => ({
+    data: JSON.stringify({
+      t: "event",
+      event: {
+        sessionId: "session-1",
+        type: "choux.agent.state",
+        data: { agent: "claude-code", event: "PostToolUse", at: 1, agentSessionId: "agent-a", toolUseId },
+      },
+    }),
+  });
+
+  const sessionExited: { data: string } = {
+    data: JSON.stringify({ t: "event", event: { sessionId: "session-1", type: "session.exited", data: { code: 0, at: 1 } } }),
+  };
+
+  async function connect(options: { servers?: number; onAttention?: () => void } = {}) {
+    const sockets: ReportingSocket[] = [];
+    const registry = createServerRegistry({
+      createClient: () => clientWith(),
+      ...(options.onAttention === undefined ? {} : { onAttention: options.onAttention }),
+      createEventSocket: () => {
+        const socket = new ReportingSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      pollIntervalMs: 1000,
+    });
+    const serverIds: string[] = [];
+    for (let index = 0; index < (options.servers ?? 1); index += 1) {
+      const conn = await registry.addServer({ url: `http://server-${index}.test`, token: "token" });
+      serverIds.push(conn.config.id);
+      await vi.waitFor(() => expect(sockets).toHaveLength(index + 1));
+    }
+    return { registry, sockets, serverIds, socket: sockets[0]!, serverId: serverIds[0]! };
+  }
+
+  const statuses = (registry: ReturnType<typeof createServerRegistry>) => (
+    registry.pendingQuestions.map(({ id, status }) => [id.split(":").at(-1), status])
+  );
+
+  const repliesOf = (socket: ReportingSocket) => socket.sent.map((message) => {
+    const { requestId, event } = JSON.parse(message);
+    return [requestId, event.data];
+  });
+
+  it("keeps the question in sending until the transport reports it sent, then ignores a second delivery", async () => {
+    const { registry, socket, serverId } = await connect();
+    socket.onmessage?.(ask("r1"));
+
+    const result = registry.answerQuestion(`${serverId}:r1`, { answer: "allow" });
+    expect(statuses(registry)).toEqual([["r1", "sending"]]);
+    expect(await registry.answerQuestion(`${serverId}:r1`, { cancelled: true })).toMatchObject({ ok: false });
+    socket.deliveries[0]?.("sent");
+    expect(await result).toEqual({ ok: true });
+
+    socket.onmessage?.(ask("r1"));
+    expect(registry.pendingQuestions).toEqual([]);
+    expect(repliesOf(socket)).toEqual([["r1", { answer: "allow" }]]);
+  });
+
+  it("lets the user answer again after a reply attempted while disconnected", async () => {
+    const { registry, socket, serverId } = await connect();
+    socket.onmessage?.(ask("r1"));
+
+    socket.readyState = 3;
+    expect(await registry.answerQuestion(`${serverId}:r1`, { answer: "allow" })).toMatchObject({ ok: false });
+    expect(statuses(registry)).toEqual([["r1", "pending"]]);
+
+    socket.readyState = 1;
+    const retry = registry.answerQuestion(`${serverId}:r1`, { answer: "allow" });
+    socket.deliveries[0]?.("sent");
+    expect(await retry).toEqual({ ok: true });
+    expect(registry.pendingQuestions).toEqual([]);
+  });
+
+  it("keeps the question answerable after a refused send and sends the retry once on the next connection", async () => {
+    const { registry, sockets, socket, serverId } = await connect();
+    const id = `${serverId}:r1`;
+    socket.onmessage?.(ask("r1"));
+
+    const refused = registry.answerQuestion(id, { answer: "allow", note: "Only this file" });
+    socket.deliveries[0]?.("unsent");
+    socket.readyState = 3;
+    socket.onerror?.(new Error("The ptys socket is closed."));
+    expect(await refused).toEqual({ ok: false, error: "Unable to send the answer. Reconnect to the server and try again." });
+    expect(registry.pendingQuestions).toMatchObject([{ id, status: "pending", submitted: undefined }]);
+
+    await vi.waitFor(() => expect(sockets).toHaveLength(2), { timeout: 3000 });
+    sockets[1]?.onopen?.();
+    expect(sockets[1]?.sent).toEqual([]);
+    const retry = registry.answerQuestion(id, { answer: "allow", note: "Only this file" });
+    sockets[1]?.deliveries[0]?.("sent");
+    expect(await retry).toEqual({ ok: true });
+    expect(repliesOf(sockets[1]!)).toEqual([["r1", { answer: "allow", note: "Only this file" }]]);
+    expect(registry.pendingQuestions).toEqual([]);
+    await registry.removeServer(serverId);
+  });
+
+  it("shows a reply interrupted by a lost socket as uncertain behind the next question until dismissed", async () => {
+    const { registry, socket, serverId } = await connect();
+    socket.onmessage?.(ask("r1"));
+    socket.onmessage?.(ask("r2"));
+
+    const result = registry.answerQuestion(`${serverId}:r1`, { answer: "allow" });
+    socket.onclose?.({ code: 1006, reason: "dropped" });
+    expect(await result).toMatchObject({ ok: false });
+    expect(statuses(registry)).toEqual([["r2", "pending"], ["r1", "uncertain"]]);
+
+    registry.dismissUncertainQuestion(`${serverId}:r2`);
+    registry.dismissUncertainQuestion(`${serverId}:r1`);
+    expect(statuses(registry)).toEqual([["r2", "pending"]]);
+    expect(repliesOf(socket)).toEqual([["r1", { answer: "allow" }]]);
+    await registry.removeServer(serverId);
+  });
+
+  it("calls for attention when a question arrives behind nothing but an uncertain one", async () => {
+    const onAttention = vi.fn();
+    const { registry, socket, serverId } = await connect({ onAttention });
+    socket.onmessage?.(ask("r1"));
+    const result = registry.answerQuestion(`${serverId}:r1`, { answer: "allow" });
+    socket.deliveries[0]?.("uncertain");
+    await result;
+
+    socket.onmessage?.(ask("r2"));
+    expect(onAttention).toHaveBeenCalledTimes(2);
+    expect(statuses(registry)).toEqual([["r2", "pending"], ["r1", "uncertain"]]);
+  });
+
+  it("calls for attention when a question arrives while the previous answer is being sent", async () => {
+    const onAttention = vi.fn();
+    const { registry, socket, serverId } = await connect({ onAttention });
+    socket.onmessage?.(ask("r1"));
+    const result = registry.answerQuestion(`${serverId}:r1`, { answer: "allow" });
+
+    socket.onmessage?.(ask("r2"));
+    expect(onAttention).toHaveBeenCalledTimes(2);
+    socket.deliveries[0]?.("sent");
+    await result;
+    expect(statuses(registry)).toEqual([["r2", "pending"]]);
+  });
+
+  it("cancels on the next connection when the socket dropped under a withdrawn reply", async () => {
+    const { registry, sockets, socket, serverId } = await connect();
+    socket.onmessage?.(ask("r1"));
+    const result = registry.answerQuestion(`${serverId}:r1`, { answer: "allow" });
+    socket.onmessage?.(settledElsewhere("r1"));
+    socket.readyState = 3;
+    socket.onclose?.({ code: 1006, reason: "dropped" });
+    await result;
+    expect(repliesOf(socket)).toEqual([["r1", { answer: "allow" }]]);
+
+    await vi.waitFor(() => expect(sockets).toHaveLength(2), { timeout: 3000 });
+    sockets[1]?.onopen?.();
+    expect(repliesOf(sockets[1]!)).toEqual([["r1", { cancelled: true }]]);
+    await registry.removeServer(serverId);
+  });
+
+  it("does not cancel over a user's reply in flight when the question is answered elsewhere", async () => {
+    const { registry, socket, serverId } = await connect();
+    socket.onmessage?.(ask("r1"));
+    const result = registry.answerQuestion(`${serverId}:r1`, { answer: "allow" });
+
+    socket.onmessage?.(settledElsewhere("r1"));
+    expect(registry.pendingQuestions).toEqual([]);
+    socket.deliveries[0]?.("sent");
+    await result;
+    expect(repliesOf(socket)).toEqual([["r1", { answer: "allow" }]]);
+  });
+
+  it("cancels after a reply in flight failed for a question answered elsewhere", async () => {
+    const { registry, socket, serverId } = await connect();
+    socket.onmessage?.(ask("r1"));
+    const result = registry.answerQuestion(`${serverId}:r1`, { answer: "allow" });
+
+    socket.onmessage?.(settledElsewhere("r1"));
+    socket.deliveries[0]?.("uncertain");
+    await result;
+    expect(repliesOf(socket)).toEqual([["r1", { answer: "allow" }], ["r1", { cancelled: true }]]);
+    expect(registry.pendingQuestions).toEqual([]);
+  });
+
+  it.each<[string, (parts: Awaited<ReturnType<typeof connect>>) => unknown]>([
+    ["its session exits", ({ socket }) => socket.onmessage?.(sessionExited)],
+    ["its server is removed", ({ registry, serverId }) => registry.removeServer(serverId)],
+    ["the registry reloads", ({ registry }) => registry.load()],
+    ["it expires", () => new Promise((resolve) => setTimeout(resolve, 60))],
+  ])("drops a question mid-send when %s", async (_cause, end) => {
+    const parts = await connect();
+    const { registry, socket, serverId } = parts;
+    socket.onmessage?.(ask("r1", { ttl: 0.03 }));
+    const result = registry.answerQuestion(`${serverId}:r1`, { answer: "allow" });
+
+    await end(parts);
+    expect(await result).toMatchObject({ ok: false });
+    socket.deliveries[0]?.("unsent");
+    await Promise.resolve();
+    expect(registry.pendingQuestions).toEqual([]);
+  });
+
+  it("answers one of two servers that share a request ID", async () => {
+    const { registry, sockets, serverIds } = await connect({ servers: 2 });
+    for (const socket of sockets) socket.onmessage?.(ask("shared"));
+    expect(registry.pendingQuestions).toHaveLength(2);
+
+    const result = registry.answerQuestion(`${serverIds[1]}:shared`, { answer: "allow" });
+    sockets[1]?.deliveries[0]?.("sent");
+    await result;
+
+    expect(sockets.map((socket) => socket.sent.length)).toEqual([0, 1]);
+    expect(registry.pendingQuestions).toMatchObject([{ serverId: serverIds[0], status: "pending" }]);
   });
 });

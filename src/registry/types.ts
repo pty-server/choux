@@ -111,9 +111,13 @@ export interface AgentState {
   readonly stale?: boolean;
 }
 
+export type DecisionStatus = "pending" | "sending" | "sent" | "uncertain" | "confirmed";
+
 /** A Choux-supported `choux.question` request awaiting a local response. */
 export interface PendingQuestion {
   readonly id: string;
+  readonly status: DecisionStatus;
+  readonly submitted?: QuestionResponse;
   readonly serverId: string;
   readonly serverLabel: string;
   readonly sessionId: string;
@@ -193,7 +197,7 @@ export interface ServerRegistry {
   readonly servers: ServerConn[];
   readonly defaultServerId: string | undefined;
   readonly aggregateStatus: AggregateServerStatus;
-  /** Ordered globally so only one question dialog is ever visible. */
+  /** Ordered globally so only one question dialog is ever visible. Questions with uncertain delivery follow the answerable ones. */
   readonly pendingQuestions: readonly PendingQuestion[];
   get(id: string): ServerConn | undefined;
   /** Hydrates from persisted config and (re)starts one controller per server. Safe to call more than once (e.g. after Settings changes a server's URL/token) - it tears down existing controllers first. */
@@ -212,5 +216,6 @@ export interface ServerRegistry {
   /** Drops pane-keyed agent state for panes that are gone or no longer run an agent process. `undefined` is a no-op so a failed `tmux`/`ps` call never wipes state. */
   reconcileAgentPanes(serverId: string, panes: readonly string[] | undefined): void;
   /** Sends the correlated reply and removes the question when it was accepted locally. */
-  answerQuestion(id: string, response: QuestionResponse): QuestionResponseResult;
+  answerQuestion(id: string, response: QuestionResponse): Promise<QuestionResponseResult>;
+  dismissUncertainQuestion(id: string): void;
 }
