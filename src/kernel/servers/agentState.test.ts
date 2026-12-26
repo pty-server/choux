@@ -141,6 +141,36 @@ describe("reduceAgentState", () => {
     expect(state).toMatchObject({ message: undefined, tool: undefined, detail: undefined });
   });
 
+  it("dates a wait from its first event until the agent moves on", () => {
+    const waiting = reduce(undefined, "PermissionRequest", 10, { agentSessionId: "run-a" });
+    const reminded = reduce(waiting, "Notification", 11, { agentSessionId: "run-a" });
+    const withSubagent = reduce(reminded, "SubagentStart", 12);
+    expect([waiting, reminded, withSubagent].map((state) => state?.waitingSince)).toEqual([10, 10, 10]);
+    expect(waiting?.agentSessionId).toBe("run-a");
+
+    const working = reduce(withSubagent, "PostToolUse", 13);
+    expect(working?.waitingSince).toBeUndefined();
+    expect(reduce(working, "PermissionRequest", 14)?.waitingSince).toBe(14);
+  });
+
+  it("keeps naming the run that asked while other runs of the pane report", () => {
+    const asked = reduce(undefined, "PermissionRequest", 10, { agentSessionId: "child-a" });
+    const reminded = reduce(reduce(asked, "SubagentStop", 11, { agentSessionId: "parent" }), "Notification", 12, { agentSessionId: "parent" });
+    expect(reminded?.agentSessionId).toBe("child-a");
+    expect(reduce(reminded, "PermissionRequest", 13, { agentSessionId: "child-b" })?.agentSessionId).toBe("child-b");
+    expect(reduce(reminded, "PostToolUse", 13, { agentSessionId: "parent" })?.agentSessionId).toBe("parent");
+  });
+
+  it("starts a new wait when an answered agent asks again, and forgets the outcome once it works", () => {
+    const answered: AgentState = { ...reduce(undefined, "PermissionRequest", 10) as AgentState, promptOutcome: "answered" };
+    expect(reduce(answered, "SubagentStart", 11)).toMatchObject({ promptOutcome: "answered", waitingSince: 10 });
+    expect(reduce(answered, "PermissionRequest", 11)).toMatchObject({ promptOutcome: undefined, waitingSince: 11 });
+    expect(reduce(answered, "PostToolUse", 11)?.promptOutcome).toBeUndefined();
+
+    const inTerminal: AgentState = { ...answered, promptOutcome: "left-to-terminal" };
+    expect(reduce(inTerminal, "Notification", 11)).toMatchObject({ promptOutcome: "left-to-terminal", waitingSince: 10 });
+  });
+
   it("keeps an idle session idle when Claude Code nags about an empty prompt", () => {
     let state = reduce(undefined, "Stop", 10);
     state = reduce(state, "Notification", 20, { message: "Claude is waiting for your input" });

@@ -24,7 +24,6 @@ interface SettledDecision {
 
 export interface PendingDecisions {
   readonly questions: readonly PendingQuestion[];
-  readonly awaitsAnswer: boolean;
   isKnown(id: string): boolean;
   settledAs(id: string): SettledStatus | undefined;
   add(question: Omit<PendingQuestion, "status" | "submitted">, send: SendReply): void;
@@ -34,6 +33,11 @@ export interface PendingDecisions {
   releaseWithdrawnSenders(serverId: string): void;
   dropSession(serverId: string, sessionId: string): void;
   dropServer(serverId: string): void;
+}
+
+export interface PendingDecisionHooks {
+  readonly onChange?: () => void;
+  readonly onLeftToTerminal?: (question: PendingQuestion) => void;
 }
 
 const refused = (error: string): QuestionResponseResult => ({ ok: false, error });
@@ -50,7 +54,7 @@ function isUncertain(question: PendingQuestion): boolean {
   return question.status === "uncertain";
 }
 
-export function createPendingDecisions(): PendingDecisions {
+export function createPendingDecisions({ onChange = () => {}, onLeftToTerminal = () => {} }: PendingDecisionHooks = {}): PendingDecisions {
   let decisions: Decision[] = [];
   let settled: SettledDecision[] = [];
   let questions = $state.raw<readonly PendingQuestion[]>([]);
@@ -58,6 +62,7 @@ export function createPendingDecisions(): PendingDecisions {
   const publish = (): void => {
     const shown = decisions.filter((decision) => !decision.withdrawn && !decision.dismissed).map((decision) => decision.question);
     questions = [...shown.filter((question) => !isUncertain(question)), ...shown.filter(isUncertain)];
+    onChange();
   };
 
   const find = (id: string): Decision | undefined => decisions.find((decision) => decision.question.id === id);
@@ -114,9 +119,6 @@ export function createPendingDecisions(): PendingDecisions {
     get questions() {
       return questions;
     },
-    get awaitsAnswer() {
-      return questions.some((question) => question.status === "pending");
-    },
     settledAs,
     isKnown(id) {
       return find(id) !== undefined || settledAs(id) !== undefined;
@@ -124,7 +126,12 @@ export function createPendingDecisions(): PendingDecisions {
     add(question, send) {
       if (this.isKnown(question.id)) return;
       const decision: Decision = { question: { ...question, status: "pending" }, send, withdrawn: false, dismissed: false, releasing: false };
-      if (question.ttlMs !== undefined) decision.expiryTimer = setTimeout(() => remove(decision), question.ttlMs);
+      if (question.ttlMs !== undefined) {
+        decision.expiryTimer = setTimeout(() => {
+          remove(decision);
+          if (!decision.withdrawn) onLeftToTerminal(decision.question);
+        }, question.ttlMs);
+      }
       decisions = [...decisions, decision];
       publish();
     },
@@ -140,6 +147,7 @@ export function createPendingDecisions(): PendingDecisions {
       if (!decisions.includes(decision)) return NO_LONGER_AVAILABLE;
       if (delivery === "sent") {
         settle(decision, "sent");
+        if ("cancelled" in response) onLeftToTerminal(decision.question);
         return { ok: true };
       }
       if (decision.withdrawn) {

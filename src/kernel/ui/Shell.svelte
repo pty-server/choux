@@ -10,6 +10,7 @@
   import { incompatibleServerMessage, runnerSupport } from "../../registry/protocolSupport";
   import { buildRailModel } from "./railModel";
   import { sessionMoveBlocker } from "../servers/sessionMove";
+  import type { PaneNotice } from "../servers/attentionRouter";
   import { activeTerminalClipboard } from "./terminalClipboard";
   import { writeClipboardText } from "../platform/clipboard";
   import { openExternalUrl } from "../platform/openUrl";
@@ -18,7 +19,7 @@
   import { clampSidebarWidth, defaultSidebarWidth, getSidebarWidth, saveSidebarWidth } from "../storage/sidebarWidthStore";
   import { getSessionOrder, orderSessions, reorderSessionIds, replaceSessionId, saveSessionOrder, sessionOrderScope, type SessionOrder } from "../storage/sessionOrderStore";
   import { getWorkspaceColors, saveWorkspaceColors, withWorkspaceColor, workspaceColorScope, type WorkspaceColors } from "../storage/workspaceColorStore";
-  import type { SessionDropPosition } from "../../registry/types";
+  import type { SessionDropPosition, TmuxWindowRef } from "../../registry/types";
   import type { WslServerTools } from "../../registry/wsl";
   import { sessionStateKey } from "../../registry/agentStateKey";
   import ShellTopBar from "./ShellTopBar.svelte";
@@ -27,6 +28,7 @@
   import ShellStatusBar from "./ShellStatusBar.svelte";
   import ManageServersDialog from "../../features/servers/ManageServersDialog.svelte";
   import QuestionDialog from "../../features/events/QuestionDialog.svelte";
+  import SessionAttention from "../../features/sessions/SessionAttention.svelte";
   import { sessionViews } from "../../features/sessions/sessionViews";
 
   interface Props {
@@ -42,6 +44,8 @@
     serverProtocolVersion?: number;
     onSelectWorkspace: (serverId: string, workspaceId: string) => void;
     onSelectSession: (session: Session) => void;
+    onOpenTmuxWindow: (session: Session, window: TmuxWindowRef) => Promise<boolean>;
+    paneNotice?: Pick<PaneNotice, "reason" | "tmuxSwitched">;
     onRenameSession: (session: Session) => void;
     onRemoveSession?: (session: Session) => void;
     onRemoveSessions?: (sessions: Session[]) => void;
@@ -79,6 +83,8 @@
     serverProtocolVersion,
     onSelectWorkspace,
     onSelectSession,
+    onOpenTmuxWindow,
+    paneNotice,
     onRenameSession,
     onRemoveSession,
     onRemoveSessions,
@@ -252,11 +258,14 @@
     terminalTitle: terminalTitles[session.id],
     agentState: selectedServerId ? serverRegistry.get(selectedServerId)?.agentStates[sessionStateKey(session.id)] : undefined,
   })}
+  {#if selectedServerId}
+    <SessionAttention sessionId={session.id} serverId={selectedServerId} />
+  {/if}
   {#if view && selectedServerId}
     <view.component
       {session}
       serverId={selectedServerId}
-      onFocusSession={() => onSelectSession(session)}
+      onOpenWindow={(window) => onOpenTmuxWindow(session, window)}
       copyText={writeClipboardText}
       openUrl={openExternalUrl}
     />
@@ -349,6 +358,7 @@
     {focusedServerConfig}
     {focusedDims}
     {focusedConnectionState}
+    {paneNotice}
     {hasProtocolMismatch}
     {clientProtocolVersion}
     {serverProtocolVersion}

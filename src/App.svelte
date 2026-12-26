@@ -38,7 +38,7 @@
   import { defaultEventSettings, type EventSettings } from "./registry/eventSettings";
   import { revealAndFocusCurrentWindow } from "./kernel/platform/windowAttention";
   import { suppressNativeContextMenu } from "./kernel/platform/nativeContextMenu";
-  import type { AttentionTarget } from "./kernel/servers/serverRegistry.svelte";
+  import { createAttentionRouter, type PaneNotice, type SessionToOpen } from "./kernel/servers/attentionRouter";
   import { canAttach, credentialFor, credentialKey, type ResolvedCredential } from "./kernel/servers/serverCredential";
   import { getKeybindingOverrides, saveKeybindingOverrides } from "./kernel/storage/keybindingStore";
   import { isMacPlatform } from "./kernel/extensibility/keydispatch";
@@ -60,9 +60,20 @@
 
   const registry = createServerRegistry({
     questionsEnabled: () => eventSettings.handleQuestions,
-    onAttention: (target) => void followAttention(target),
+    onAttentionChange: () => attention.requestsChanged(),
+    onQuestionDeclined: (question) => attention.questionDeclined(question),
   });
   provideServerRegistry(registry);
+  const attention = createAttentionRouter({
+    registry,
+    follows: () => eventSettings.followAttention,
+    shownSession: () => (selectedServerId && focusedSessionId ? { serverId: selectedServerId, sessionId: focusedSessionId } : undefined),
+    showSession,
+    callUser: () => {
+      if (eventSettings.revealWindow) void revealAndFocusCurrentWindow();
+    },
+    showNotice: (notice) => (paneNotice = notice),
+  });
 
   let defaultServerId = $derived(registry.defaultServerId);
   let conn = $derived(selectedServerId ? registry.get(selectedServerId) : undefined);
@@ -81,6 +92,10 @@
   let error = $state("");
   let errorSource = $state<ErrorSource | undefined>(undefined);
   let focusedSessionId = $state<string | undefined>(undefined);
+  let paneNotice = $state.raw<PaneNotice | undefined>(undefined);
+  let shownPaneNotice = $derived(
+    paneNotice?.serverId === selectedServerId && paneNotice?.sessionId === focusedSessionId ? paneNotice : undefined,
+  );
   let focusedDims = $state<{ cols: number; rows: number } | undefined>(undefined);
   let focusedConnectionState = $state<"attaching" | "online" | "reconnecting" | "offline" | "exited" | undefined>(undefined);
   let attachProtocolMismatch = $state<number | undefined>(undefined);
@@ -282,7 +297,7 @@
         return undefined;
       }
       return apiFor(targetConn.config, token).createSession(gated.body).then((session) => {
-        focusSession(input.serverId, session.id, session.workspaceId);
+        attention.open({ serverId: input.serverId, sessionId: session.id, workspaceId: session.workspaceId });
         showNewSessionDialog = false;
         newSessionError = "";
         clearError("session-create");
@@ -374,7 +389,7 @@
         deleteSession: api.deleteSession,
         wait: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
       });
-      if (focusedSessionId === session.id) focusSession(serverId, replacement.id, replacement.workspaceId);
+      if (focusedSessionId === session.id) attention.open({ serverId, sessionId: replacement.id, workspaceId: replacement.workspaceId });
       return replacement;
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err), "session-control");
@@ -424,26 +439,22 @@
       showError("This link refers to a server that is not configured in Choux.", "deep-link");
       return;
     }
-    focusSession(target.config.id, link.sessionId, undefined);
+    attention.open({ serverId: target.config.id, sessionId: link.sessionId });
   }
 
-  function focusSession(serverId: string, sessionId: string, workspaceId: string | undefined) {
+  function showSession({ serverId, sessionId, workspaceId }: SessionToOpen) {
     selectedServerId = serverId;
-    selectedWorkspaceId = workspaceId;
+    selectedWorkspaceId = workspaceId ?? registry.get(serverId)?.sessions.find((session) => session.id === sessionId)?.workspaceId;
     focusedSessionId = sessionId;
   }
 
-  async function followAttention(target: AttentionTarget) {
-    if (eventSettings.revealWindow) await revealAndFocusCurrentWindow();
-    if (!eventSettings.followAttention) return;
-    const targetConn = registry.get(target.serverId);
-    focusSession(target.serverId, target.sessionId, targetConn?.sessions.find((session) => session.id === target.sessionId)?.workspaceId);
-    if (target.pane === undefined || targetConn?.info?.capabilities?.includes("exec") !== true) return;
-    await registry.execSession(target.serverId, target.sessionId, {
-      cmd: "tmux",
-      args: ["select-window", "-t", target.pane, ";", "select-pane", "-t", target.pane],
-      timeoutMs: 3000,
-    }).catch(() => {});
+  function selectWorkspace(serverId: string, workspaceId: string) {
+    if (selectedServerId !== serverId) {
+      attention.userNavigated();
+      focusedSessionId = undefined;
+    }
+    selectedServerId = serverId;
+    selectedWorkspaceId = workspaceId;
   }
 
   async function handleAddWorkspace(request: { path: string; kind: WorkspaceKind; name?: string }, serverId: string) {
@@ -461,8 +472,7 @@
         return;
       }
       const workspace = await apiFor(targetConn.config, token).createWorkspace(gated.body);
-      selectedServerId = serverId;
-      selectedWorkspaceId = workspace.id;
+      selectWorkspace(serverId, workspace.id);
       showAddWorkspaceDialog = false;
       addWorkspaceError = "";
       registry.refresh(serverId);
@@ -751,15 +761,15 @@
     {focusedConnectionState}
     clientProtocolVersion={PROTOCOL_VERSION}
     serverProtocolVersion={attachProtocolMismatch ?? serverInfo?.protocol}
-    onSelectWorkspace={(serverId, workspaceId) => {
-      if (selectedServerId !== serverId) focusedSessionId = undefined;
-      selectedServerId = serverId;
-      selectedWorkspaceId = workspaceId;
-    }}
+    onSelectWorkspace={selectWorkspace}
     onSelectSession={(session) => {
-      selectedWorkspaceId = session.workspaceId;
-      focusedSessionId = session.id;
+      if (selectedServerId) attention.open({ serverId: selectedServerId, sessionId: session.id, workspaceId: session.workspaceId });
     }}
+    onOpenTmuxWindow={async (session, window) => {
+      if (!selectedServerId) return false;
+      return attention.openWindow({ serverId: selectedServerId, sessionId: session.id, workspaceId: session.workspaceId }, window);
+    }}
+    paneNotice={shownPaneNotice}
     onRenameSession={(session) => sessionToRename = session}
     onRemoveSession={(session) => void handleRemoveSessions([session])}
     onRemoveSessions={(sessions) => void handleRemoveSessions(sessions)}

@@ -18,15 +18,19 @@ import {
 } from "../storage/serverConfigStore";
 import { tokenStore } from "../storage/tokenStore";
 import { incompatibleServerMessage } from "../../registry/protocolSupport";
+import { isSameWait, waitBehind } from "../../registry/agentWaits";
 import { isTmuxSession } from "../../registry/tmuxSession";
 import { connectionIdentity, sameTransport, serverAddressProblem, type ServerTransport } from "../../registry/serverTransport";
 import { createPendingDecisions, decisionId } from "./pendingDecisions.svelte";
+import type { IdentifiedQuestion } from "./attentionQueue";
 import { questionOrigin } from "./questionOrigin";
 import { createSettledRequests, withdrawsQuestion } from "./questionSettlement";
-import { applyAgentReport, forgetPanesOutsideTmux, reconcileWithListing, releaseExitedSession } from "./agentPanes";
+import { applyAgentReport, forgetPanesOutsideTmux, reconcileWithListing, releaseExitedSession, withPromptOutcome } from "./agentPanes";
 import { parseAgentStateData, sweepAgentStates } from "./agentState";
 import type {
   AgentState,
+  PendingQuestion,
+  PromptOutcome,
   QuestionBlock,
   QuestionOption,
   ServerConn,
@@ -201,14 +205,9 @@ export interface ServerRegistryDeps {
   retainNative?: (transport: ServerTransport) => Promise<void>;
   releaseNative?: (transport: ServerTransport) => void;
   questionsEnabled?: () => boolean;
-  onAttention?: (target: AttentionTarget) => void;
+  onAttentionChange?: () => void;
+  onQuestionDeclined?: (question: IdentifiedQuestion) => void;
   pollIntervalMs?: number;
-}
-
-export interface AttentionTarget {
-  serverId: string;
-  sessionId: string;
-  pane?: string;
 }
 
 interface Controller {
@@ -235,10 +234,42 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
   );
   const pollIntervalMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
   const questionsEnabled = deps.questionsEnabled ?? (() => true);
-  const decisions = createPendingDecisions();
+  const attentionChanged = deps.onAttentionChange ?? (() => {});
+  const decisions = createPendingDecisions({
+    onChange: attentionChanged,
+    onLeftToTerminal: (question) => endPrompt(question, waitOf(question), "left-to-terminal"),
+  });
   const settledRequests = createSettledRequests();
+  let firstWaits: Readonly<Partial<Record<string, AgentState>>> = {};
   let defaultServerId = $state<string | undefined>(undefined);
   let loadGeneration = 0;
+
+  function latestWaitOf(question: PendingQuestion): AgentState | undefined {
+    const conn = conns.get(question.serverId);
+    return conn && waitBehind(question, conn);
+  }
+
+  function waitOf(question: PendingQuestion): AgentState | undefined {
+    const wait = latestWaitOf(question);
+    const first = firstWaits[question.id] ?? wait;
+    return wait !== undefined && first !== undefined && isSameWait(first, wait) ? wait : undefined;
+  }
+
+  function rememberFirstWaits(remindedOf?: AgentState): void {
+    firstWaits = Object.fromEntries(decisions.questions.flatMap((question): [string, AgentState][] => {
+      const latest = latestWaitOf(question);
+      const isReminder = remindedOf !== undefined && latest !== undefined && isSameWait(remindedOf, latest);
+      const first = isReminder ? latest : firstWaits[question.id] ?? latest;
+      return first === undefined ? [] : [[question.id, first]];
+    }));
+  }
+
+  function endPrompt({ serverId }: PendingQuestion, wait: AgentState | undefined, outcome: PromptOutcome): void {
+    const conn = conns.get(serverId) as MutableServerConn | undefined;
+    if (conn === undefined || wait === undefined) return;
+    conn.agentStates = withPromptOutcome(conn, wait, outcome);
+    attentionChanged();
+  }
 
   function startController(config: ServerConfig): void {
     const conn = $state<MutableServerConn>({
@@ -274,21 +305,6 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
       conn.sessions.some((session) => session.id === sessionId && isTmuxSession(session))
     );
 
-    const isOnAnotherTmuxServer = ({ sessionId, tmuxServer }: AgentState): boolean => {
-      const viewed = conn.tmuxViews[sessionId]?.tmuxServer;
-      return viewed !== undefined && tmuxServer !== undefined && viewed !== tmuxServer;
-    };
-
-    const waitingPane = (sessionId: string): string | undefined => (
-      Object.values(conn.agentStates).find((state) => (
-        state.sessionId === sessionId && state.activity === "waiting" && state.stale !== true && !isOnAnotherTmuxServer(state)
-      ))?.pane
-    );
-
-    const notifyAttention = (sessionId: string, pane: string | undefined): void => {
-      deps.onAttention?.({ serverId: config.id, sessionId, ...(pane === undefined ? {} : { pane }) });
-    };
-
     const handleEvent = (frame: EventControl): void => {
       if (stopped) return;
       const event = frame.event;
@@ -302,22 +318,21 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
         decisions.withdraw((question) => withdrawsQuestion(report, question));
         if (next === previous) return;
         conn.agentStates = agentStates;
-        if (next?.activity === "waiting" && previous?.activity !== "waiting") {
-          notifyAttention(event.sessionId, next.pane);
-        }
+        const wasReminded = agentReport.event === "Notification" && next?.waitingSince !== previous?.waitingSince;
+        rememberFirstWaits(wasReminded ? next : undefined);
+        attentionChanged();
         return;
       }
       if (event.type === "choux.question" && requestId !== undefined && ttl !== undefined && isQuestionData(event.data)) {
         const id = decisionId(config.id, requestId);
         if (decisions.isKnown(id)) return;
-        if (!questionsEnabled()) {
-          void eventStream?.reply(requestId, { type: "choux.question.answer", data: { cancelled: true } });
-          notifyAttention(event.sessionId, waitingPane(event.sessionId));
-          return;
-        }
-        const wasIdle = !decisions.awaitsAnswer;
         const origin = questionOrigin(event.data.origin);
         const asked = { serverId: config.id, sessionId: event.sessionId, ...(origin === undefined ? {} : { origin }) };
+        if (!questionsEnabled()) {
+          void eventStream?.reply(requestId, { type: "choux.question.answer", data: { cancelled: true } });
+          if (!settledRequests.covers(asked)) deps.onQuestionDeclined?.({ ...asked, id });
+          return;
+        }
         decisions.add({
           ...asked,
           id,
@@ -333,13 +348,8 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
           type: "choux.question.answer",
           data: response,
         }) ?? "unsent");
-        if (settledRequests.covers(asked)) {
-          decisions.withdraw((question) => question.id === id);
-          return;
-        }
-        // Questions are displayed one at a time. Do not ask for attention for a
-        // later queued question while the user is already answering one.
-        if (wasIdle) notifyAttention(event.sessionId, waitingPane(event.sessionId));
+        rememberFirstWaits();
+        if (settledRequests.covers(asked)) decisions.withdraw((question) => question.id === id);
         return;
       }
       if (event.type === "session.title" && isTitleEvent(event.data)) {
@@ -374,6 +384,7 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
         decisions.dropSession(config.id, event.sessionId);
         settledRequests.dropSession(config.id, event.sessionId);
         Object.assign(conn, releaseExitedSession(conn, event.sessionId, stillShowsTmux));
+        attentionChanged();
         const session = conn.sessions.find((candidate) => candidate.id === event.sessionId);
         if (!session || session.exited?.at === exited.at) return;
         sessionEventRevision += 1;
@@ -465,6 +476,7 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
         conn.connectionError = describeConnectionFailure(err);
       } finally {
         inFlight = false;
+        attentionChanged();
         if (pollQueued && !stopped) {
           pollQueued = false;
           void poll();
@@ -620,6 +632,7 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
       controllers.get(id)?.stop();
       controllers.delete(id);
       conns.delete(id);
+      attentionChanged();
       await persistDeleteServer(id);
       if (defaultServerId === id) {
         defaultServerId = conns.keys().next().value;
@@ -637,14 +650,24 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
       const conn = conns.get(serverId) as MutableServerConn | undefined;
       if (conn === undefined || listing === undefined) return;
       Object.assign(conn, reconcileWithListing(conn, listing));
+      attentionChanged();
     },
     execSession(serverId, sessionId, body) {
       const controller = controllers.get(serverId);
       if (controller === undefined) return Promise.reject(new Error("unknown server"));
       return controller.exec(sessionId, body);
     },
-    answerQuestion(id, response) {
-      return decisions.submit(id, response);
+    async answerQuestion(id, response) {
+      const question = decisions.questions.find((candidate) => candidate.id === id);
+      const wait = question && waitOf(question);
+      const result = await decisions.submit(id, response);
+      if (!result.ok || question === undefined || wait === undefined || "cancelled" in response) return result;
+      const isStillAsked = decisions.questions.some((other) => {
+        const otherWait = other.serverId === question.serverId ? waitOf(other) : undefined;
+        return otherWait !== undefined && isSameWait(wait, otherWait);
+      });
+      if (!isStillAsked) endPrompt(question, wait, "answered");
+      return result;
     },
     dismissUncertainQuestion(id) {
       decisions.dismiss(id);

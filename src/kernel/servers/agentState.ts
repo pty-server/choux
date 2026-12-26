@@ -76,14 +76,25 @@ export function reduceAgentState(
     sessionId,
     pane: data.pane,
     tmuxServer: data.tmuxServer,
+    agentSessionId: previous?.activity === "waiting" ? previous.agentSessionId : data.agentSessionId,
     cwd: data.cwd ?? previous?.cwd,
     tool: previous?.tool,
     detail: previous?.detail,
     message: previous?.message,
     subagents: previous?.subagents ?? 0,
     updatedAt: data.at,
+    waitingSince: previous?.waitingSince,
+    promptOutcome: previous?.promptOutcome,
   };
-  const fresh: AgentState = { ...carried, tool: undefined, detail: undefined, message: undefined };
+  const fresh: AgentState = {
+    ...carried,
+    agentSessionId: data.agentSessionId,
+    tool: undefined,
+    detail: undefined,
+    message: undefined,
+    waitingSince: undefined,
+    promptOutcome: undefined,
+  };
 
   switch (data.event) {
     case "SessionStart":
@@ -106,12 +117,16 @@ export function reduceAgentState(
     case "Notification": {
       const idlePromptReminder = data.event === "Notification" && carried.activity === "idle";
       if (idlePromptReminder) return carried;
+      const stillWaiting = carried.activity === "waiting" && carried.promptOutcome !== "answered";
       return {
         ...carried,
         activity: "waiting",
+        agentSessionId: data.event === "PermissionRequest" || !stillWaiting ? data.agentSessionId : carried.agentSessionId,
         tool: data.tool ?? carried.tool,
         detail: data.detail ?? carried.detail,
         message: data.message ?? carried.message,
+        waitingSince: stillWaiting ? carried.waitingSince : data.at,
+        promptOutcome: stillWaiting ? carried.promptOutcome : undefined,
       };
     }
     case "Stop":

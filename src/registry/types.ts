@@ -25,6 +25,11 @@ export interface ChromeSlotItem {
   order?: number;
 }
 
+export interface TmuxWindowRef {
+  readonly tmuxServer: string | undefined;
+  readonly windowId: string;
+}
+
 export interface SessionViewContext {
   session: Session;
   terminalTitle?: string;
@@ -40,7 +45,7 @@ export interface SessionViewItem {
   component: Component<{
     session: Session;
     serverId: string;
-    onFocusSession: () => void;
+    onOpenWindow: (window: TmuxWindowRef) => Promise<boolean>;
     /** Injected because clipboard access lives in the kernel, which features cannot import. */
     copyText: (text: string) => Promise<void>;
     /** Injected because opening a link in the host browser lives in the kernel. */
@@ -97,18 +102,23 @@ export interface ServerConn {
 
 export type AgentActivity = "idle" | "busy" | "tool" | "waiting" | "compacting";
 
+export type PromptOutcome = "answered" | "left-to-terminal";
+
 export interface AgentState {
   readonly agent: string;
   readonly activity: AgentActivity;
   readonly sessionId: string;
   readonly pane?: string;
   readonly tmuxServer?: string;
+  readonly agentSessionId?: string;
   readonly cwd?: string;
   readonly tool?: string;
   readonly detail?: string;
   readonly message?: string;
   readonly subagents: number;
   readonly updatedAt: number;
+  readonly waitingSince?: number;
+  readonly promptOutcome?: PromptOutcome;
   /** Set by the poll sweep once an active-looking state has gone too long without an event. */
   readonly stale?: boolean;
 }

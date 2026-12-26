@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Session } from "@pty-server/protocol";
   import type { ServerConfig } from "../storage/serverConfigStore";
+  import type { PaneNotice } from "../servers/attentionRouter";
   import type { ChromeSlotItem } from "../../registry/types";
 
   interface Props {
@@ -9,6 +10,7 @@
     focusedServerConfig: ServerConfig | undefined;
     focusedDims?: { cols: number; rows: number };
     focusedConnectionState?: "attaching" | "online" | "reconnecting" | "offline" | "exited";
+    paneNotice?: Pick<PaneNotice, "reason" | "tmuxSwitched">;
     hasProtocolMismatch: boolean;
     clientProtocolVersion?: number;
     serverProtocolVersion?: number;
@@ -21,6 +23,7 @@
     focusedServerConfig,
     focusedDims,
     focusedConnectionState,
+    paneNotice,
     hasProtocolMismatch,
     clientProtocolVersion,
     serverProtocolVersion,
@@ -42,6 +45,9 @@
       {#if focusedSession.exited}
         <span class="statusbar-exited">exit {focusedSession.exited.code}{#if focusedSession.exited.signal}, {focusedSession.exited.signal}{/if}</span>
       {/if}
+    {/if}
+    {#if paneNotice}
+      <span class="pane-notice" role="status" title={paneNotice.reason}>{paneNotice.tmuxSwitched ? "" : "tmux not switched: "}{paneNotice.reason}</span>
     {/if}
     {#each statusItems as item (item.id)}
       <div data-slot-item={item.id}></div>
@@ -112,6 +118,15 @@
     white-space: nowrap;
     color: var(--fg-dim);
     font-size: 0.8rem;
+  }
+
+  .pane-notice {
+    flex: 0 0 auto;
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--status-warn);
   }
 
   .statusbar-server-label {

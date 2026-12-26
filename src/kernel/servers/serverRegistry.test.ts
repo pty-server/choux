@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROTOCOL_VERSION } from "@pty-server/protocol";
 import { ApiError, createApiClient } from "../transport/api";
 import { resetDbMemo } from "../storage/db";
-import { AGENT_WAITING_STALE_MS } from "./agentState";
 import { sessionStateKey, unidentifiedPaneKey } from "../../registry/agentStateKey";
 import { createServerRegistry } from "./serverRegistry.svelte";
 import { addServer, putServer, tokenStore } from "../storage/serverConfigStore";
@@ -360,11 +359,9 @@ describe("server registry event stream", () => {
 
   it("queues Ptys questions globally and replies with an option or note", async () => {
     const sockets: MockEventSocket[] = [];
-    const onAttention = vi.fn();
     const client = clientWith({ sessions: [{ id: "session-1", name: "Agent" }, { id: "session-2", name: "Build" }] });
     const registry = createServerRegistry({
       createClient: () => client,
-      onAttention,
       createEventSocket: () => {
         const socket = new MockEventSocket();
         sockets.push(socket);
@@ -401,7 +398,6 @@ describe("server registry event stream", () => {
 
     expect(registry.pendingQuestions.map((question) => question.message)).toEqual(["Allow changes?", "Run tests?"]);
     expect(registry.pendingQuestions[0]).toMatchObject({ serverId: conn.config.id, serverLabel: "Local", sessionLabel: "Agent", notes: true });
-    expect(onAttention).toHaveBeenCalledTimes(1);
     expect(await registry.answerQuestion(`${conn.config.id}:request-1`, { answer: "allow", note: "Only this file" })).toEqual({ ok: true });
     expect(await registry.answerQuestion(`${conn.config.id}:request-2`, { cancelled: true })).toEqual({ ok: true });
     expect(registry.pendingQuestions).toEqual([]);
@@ -1251,8 +1247,7 @@ describe("server registry agent state", () => {
   });
 
   it("follows one pane from the session it started in to the one it reports through later", async () => {
-    const onAttention = vi.fn();
-    const { registry, sockets } = agentRegistry({ ...twoSessions, onAttention });
+    const { registry, sockets } = agentRegistry({ ...twoSessions });
     const conn = await registry.addServer({ url: "http://one.test", token: "one" });
     const socket = await connectedSocket(sockets);
     const waiting = { agent: "claude-code", event: "PermissionRequest", pane: "%1", tmuxServer: SERVER_A };
@@ -1260,7 +1255,6 @@ describe("server registry agent state", () => {
     socket.onmessage?.({ data: stateEvent({ ...waiting, at: 10 }) });
     socket.onmessage?.({ data: stateEvent({ ...waiting, at: 11 }, "session-2") });
     expect(shownStates(registry, conn.config.id)).toEqual([["session-2", SERVER_A, "%1", "waiting"]]);
-    expect(onAttention).toHaveBeenCalledTimes(1);
 
     socket.onmessage?.({ data: exited("session-1") });
     expect(shownStates(registry, conn.config.id)).toEqual([["session-2", SERVER_A, "%1", "waiting"]]);
@@ -1318,87 +1312,9 @@ describe("server registry agent state", () => {
     expect(Object.keys(registry.get(conn.config.id)?.tmuxViews ?? {})).toEqual(["session-1"]);
   });
 
-  it("does not lend a question a waiting pane of a tmux server the session has left", async () => {
-    const onAttention = vi.fn();
-    const { registry, sockets } = agentRegistry({ onAttention });
-    const conn = await registry.addServer({ url: "http://one.test", token: "one" });
-    const socket = await connectedSocket(sockets);
-
-    socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "PermissionRequest", at: 10, pane: "%1", tmuxServer: SERVER_A }) });
-    registry.reconcileAgentPanes(conn.config.id, { sessionId: "session-1", tmuxServer: SERVER_B, panes: ["%1"], attachedPanes: ["%1"] });
-    socket.onmessage?.({ data: JSON.stringify({
-      t: "event",
-      requestId: "request-1",
-      ttl: 0,
-      event: { sessionId: "session-1", type: "choux.question", data: { message: "Allow?", options: [{ id: "yes", label: "Yes" }] } },
-    }) });
-
-    expect(onAttention).toHaveBeenLastCalledWith({ serverId: conn.config.id, sessionId: "session-1" });
-  });
-
-  it("calls for attention once per transition into waiting", async () => {
-    const onAttention = vi.fn();
-    const { registry, sockets } = agentRegistry({ onAttention });
-    const conn = await registry.addServer({ url: "http://one.test", token: "one" });
-    const socket = await connectedSocket(sockets);
-
-    socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "PermissionRequest", at: 10, pane: "%3", message: "Allow?" }) });
-    socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "Notification", at: 11, pane: "%3", message: "Still waiting" }) });
-
-    expect(onAttention).toHaveBeenCalledTimes(1);
-    expect(onAttention).toHaveBeenCalledWith({ serverId: conn.config.id, sessionId: "session-1", pane: "%3" });
-
-    socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "Stop", at: 12, pane: "%3" }) });
-    socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "PermissionRequest", at: 13, pane: "%3" }) });
-
-    expect(onAttention).toHaveBeenCalledTimes(2);
-  });
-
-  it("borrows the waiting pane for a question so the shell can jump to the right window", async () => {
-    const onAttention = vi.fn();
-    const { registry, sockets } = agentRegistry({ onAttention });
-    const conn = await registry.addServer({ url: "http://one.test", token: "one" });
-    const socket = await connectedSocket(sockets);
-
-    socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "PermissionRequest", at: 10, pane: "%7" }) });
-    socket.onmessage?.({ data: JSON.stringify({
-      t: "event",
-      requestId: "request-1",
-      ttl: 0,
-      event: { sessionId: "session-1", type: "choux.question", data: { message: "Allow?", options: [{ id: "yes", label: "Yes" }] } },
-    }) });
-
-    expect(onAttention).toHaveBeenLastCalledWith({ serverId: conn.config.id, sessionId: "session-1", pane: "%7" });
-  });
-
-  it("stops borrowing a waiting pane once its state has gone stale", async () => {
-    const onAttention = vi.fn();
-    const { registry, sockets } = agentRegistry({ onAttention });
-    const conn = await registry.addServer({ url: "http://one.test", token: "one" });
-    const socket = await connectedSocket(sockets);
-
-    socket.onmessage?.({ data: stateEvent({
-      agent: "claude-code",
-      event: "PermissionRequest",
-      at: Date.now() - AGENT_WAITING_STALE_MS - 1,
-      pane: "%7",
-    }) });
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(registry.get(conn.config.id)?.agentStates[unidentifiedPaneKey("session-1", "%7")]?.stale).toBe(true);
-
-    socket.onmessage?.({ data: JSON.stringify({
-      t: "event",
-      requestId: "request-1",
-      ttl: 0,
-      event: { sessionId: "session-1", type: "choux.question", data: { message: "Allow?", options: [{ id: "yes", label: "Yes" }] } },
-    }) });
-
-    expect(onAttention).toHaveBeenLastCalledWith({ serverId: conn.config.id, sessionId: "session-1" });
-  });
-
   it("declines questions when handling is switched off, without queueing them", async () => {
-    const onAttention = vi.fn();
-    const { registry, sockets } = agentRegistry({ onAttention, questionsEnabled: () => false });
+    const onQuestionDeclined = vi.fn();
+    const { registry, sockets } = agentRegistry({ questionsEnabled: () => false, onQuestionDeclined });
     const conn = await registry.addServer({ url: "http://one.test", token: "one" });
     const socket = await connectedSocket(sockets);
 
@@ -1413,7 +1329,7 @@ describe("server registry agent state", () => {
     expect(socket.sent.map((message) => JSON.parse(message))).toEqual([
       { t: "event.reply", requestId: "request-1", event: { type: "choux.question.answer", data: { cancelled: true } } },
     ]);
-    expect(onAttention).toHaveBeenCalledWith({ serverId: conn.config.id, sessionId: "session-1" });
+    expect(onQuestionDeclined.mock.calls).toEqual([[{ id: `${conn.config.id}:request-1`, serverId: conn.config.id, sessionId: "session-1" }]]);
   });
 });
 
@@ -1460,11 +1376,10 @@ describe("server registry question delivery", () => {
     data: JSON.stringify({ t: "event", event: { sessionId: "session-1", type: "session.exited", data: { code: 0, at: 1 } } }),
   };
 
-  async function connect(options: { servers?: number; onAttention?: () => void } = {}) {
+  async function connect(options: { servers?: number } = {}) {
     const sockets: ReportingSocket[] = [];
     const registry = createServerRegistry({
       createClient: () => clientWith(),
-      ...(options.onAttention === undefined ? {} : { onAttention: options.onAttention }),
       createEventSocket: () => {
         const socket = new ReportingSocket();
         sockets.push(socket);
@@ -1560,32 +1475,6 @@ describe("server registry question delivery", () => {
     await registry.removeServer(serverId);
   });
 
-  it("calls for attention when a question arrives behind nothing but an uncertain one", async () => {
-    const onAttention = vi.fn();
-    const { registry, socket, serverId } = await connect({ onAttention });
-    socket.onmessage?.(ask("r1"));
-    const result = registry.answerQuestion(`${serverId}:r1`, { answer: "allow" });
-    socket.deliveries[0]?.("uncertain");
-    await result;
-
-    socket.onmessage?.(ask("r2"));
-    expect(onAttention).toHaveBeenCalledTimes(2);
-    expect(statuses(registry)).toEqual([["r2", "pending"], ["r1", "uncertain"]]);
-  });
-
-  it("calls for attention when a question arrives while the previous answer is being sent", async () => {
-    const onAttention = vi.fn();
-    const { registry, socket, serverId } = await connect({ onAttention });
-    socket.onmessage?.(ask("r1"));
-    const result = registry.answerQuestion(`${serverId}:r1`, { answer: "allow" });
-
-    socket.onmessage?.(ask("r2"));
-    expect(onAttention).toHaveBeenCalledTimes(2);
-    socket.deliveries[0]?.("sent");
-    await result;
-    expect(statuses(registry)).toEqual([["r2", "pending"]]);
-  });
-
   it("cancels on the next connection when the socket dropped under a withdrawn reply", async () => {
     const { registry, sockets, socket, serverId } = await connect();
     socket.onmessage?.(ask("r1"));
@@ -1679,11 +1568,10 @@ describe("server registry question settlement", () => {
     data: JSON.stringify({ t: "event", event: { sessionId: "session-1", type: "session.exited", data: { code: 0, at: 1 } } }),
   };
 
-  async function connect(options: { servers?: number; onAttention?: () => void; client?: MockClient } = {}) {
+  async function connect(options: { servers?: number; client?: MockClient } = {}) {
     const sockets: MockEventSocket[] = [];
     const registry = createServerRegistry({
       createClient: () => options.client ?? clientWith(),
-      ...(options.onAttention === undefined ? {} : { onAttention: options.onAttention }),
       createEventSocket: () => {
         const socket = new MockEventSocket();
         socket.readyState = 1;
@@ -1810,18 +1698,65 @@ describe("server registry question settlement", () => {
     expect(Object.values(registry.get(serverId)?.agentStates ?? {})).toMatchObject([{ activity: permissionDecision === "denied" ? "busy" : "tool" }]);
   });
 
-  it("releases a question whose settlement arrived first, without calling for attention", async () => {
-    const onAttention = vi.fn();
-    const { registry, socket } = await connect({ onAttention });
+  it("releases a question whose settlement arrived first", async () => {
+    const { registry, socket } = await connect();
     socket.onmessage?.(report("PermissionDenied", { ...openCode, permissionId: "per_1", permissionDecision: "denied" }));
     socket.onmessage?.(ask("r1", { ...openCode, permissionId: "per_1", at: 50 }));
     expect(open(registry)).toEqual([]);
     expect(repliesOf(socket)).toEqual(released("r1"));
-    expect(onAttention).not.toHaveBeenCalled();
 
     socket.onmessage?.(ask("r2", { ...openCode, permissionId: "per_2", at: 60 }));
     expect(open(registry)).toEqual(["r2"]);
-    expect(onAttention).toHaveBeenCalledTimes(1);
+  });
+
+  describe("the agent behind a question", () => {
+    const outcomes = (registry: ReturnType<typeof createServerRegistry>, serverId: string) => (
+      Object.values(registry.get(serverId)?.agentStates ?? {}).map(({ promptOutcome }) => promptOutcome)
+    );
+
+    it("counts as answered once its last open question is", async () => {
+      const { registry, socket, serverId } = await connect();
+      socket.onmessage?.(report("PermissionRequest"));
+      for (const requestId of ["r1", "r2"]) socket.onmessage?.(ask(requestId, {}));
+
+      await registry.answerQuestion(`${serverId}:r1`, { answer: "allow" });
+      expect(outcomes(registry, serverId)).toEqual([undefined]);
+      await registry.answerQuestion(`${serverId}:r2`, { answer: "allow" });
+      expect(outcomes(registry, serverId)).toEqual(["answered"]);
+    });
+
+    it("keeps asking in its terminal after a cancelled question, whatever is answered next", async () => {
+      const { registry, socket, serverId } = await connect();
+      socket.onmessage?.(report("PermissionRequest"));
+      for (const requestId of ["r1", "r2"]) socket.onmessage?.(ask(requestId, {}));
+
+      await registry.answerQuestion(`${serverId}:r1`, { cancelled: true });
+      await registry.answerQuestion(`${serverId}:r2`, { answer: "allow" });
+      expect(outcomes(registry, serverId)).toEqual(["left-to-terminal"]);
+    });
+
+    it("does not take a later prompt for the one an older question was about", async () => {
+      const { registry, socket, serverId } = await connect();
+      socket.onmessage?.(report("PermissionRequest"));
+      socket.onmessage?.(ask("r1", {}, "session-1", 0.05));
+      socket.onmessage?.(report("PreToolUse", { at: 101 }));
+      socket.onmessage?.(ask("r2", {}));
+      socket.onmessage?.(report("PermissionRequest", { at: 102 }));
+      await vi.waitFor(() => expect(open(registry)).toEqual(["r2"]));
+      expect(outcomes(registry, serverId)).toEqual([undefined]);
+      await registry.answerQuestion(`${serverId}:r2`, { answer: "allow" });
+      expect(outcomes(registry, serverId)).toEqual(["answered"]);
+    });
+
+    it("keeps asking in its terminal after an expired question", async () => {
+      const { registry, socket, serverId } = await connect();
+      socket.onmessage?.(report("PermissionRequest"));
+      socket.onmessage?.(ask("r1", {}, "session-1", 0.02));
+      socket.onmessage?.(ask("r2", {}));
+      await vi.waitFor(() => expect(open(registry)).toEqual(["r2"]));
+      await registry.answerQuestion(`${serverId}:r2`, { answer: "allow" });
+      expect(outcomes(registry, serverId)).toEqual(["left-to-terminal"]);
+    });
   });
 
   it("retries the release of a question settled first when the connection comes back", async () => {

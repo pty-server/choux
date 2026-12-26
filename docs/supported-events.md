@@ -221,6 +221,24 @@ window: "Bring Choux to the front" reveals and focuses it (on by default), and
 switches to its tmux window (off by default). Both also apply to an agent
 reporting `waiting` through `choux.agent.state` below.
 
+A question and the waiting report that belongs to it count as one request. While
+it is open, later requests do not change the selected session. Choux moves on when
+it ends, and always selects the session of the question it is showing. Opening
+another session by hand releases a waiting agent. An agent answered in its own
+terminal counts as waiting until its next report, or for ten minutes without one. A
+question that Choux declines, from an agent that sends no state reports, holds the
+selection for up to five minutes and is not in the counts below.
+
+To switch tmux, Choux needs the pane and its server. It uses `pane` and
+`tmuxServer` from the question's `origin`, or else the pane that reported the same
+`agentSessionId`. It checks that the tmux server is still the named one before it
+selects anything. When the pane is unknown, ambiguous, gone or on another tmux
+server than the session shows, or the Ptys server has no `exec`, Choux opens only
+the session and gives the reason in the status bar.
+
+The session list counts open requests apart from agents that wait for an answer in
+their own terminal.
+
 Choux's WebSocket reply contains only the reply `type` and `data`; Ptys restores the originating `sessionId` before returning this envelope to the application.
 
 Ptys returns `409` if no event subscriber is connected or the session ends, and `504` if a finite request times out. When multiple clients are connected, Ptys accepts the first reply.

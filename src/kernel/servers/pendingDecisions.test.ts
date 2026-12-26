@@ -150,16 +150,14 @@ describe("pending decisions queue", () => {
     expect(decisions.questions.map(({ id }) => id)).toEqual([first.id]);
   });
 
-  it("awaits an answer only while a question is pending", async () => {
-    const decisions = createPendingDecisions();
-    expect(decisions.awaitsAnswer).toBe(false);
+  it("tells about every change of the questions after making it", async () => {
+    const seen: string[][] = [];
+    const decisions = createPendingDecisions({ onChange: () => seen.push(decisions.questions.map(({ status }) => status)) });
     const asked = question("r1");
     decisions.add(asked, delivers("uncertain"));
-    expect(decisions.awaitsAnswer).toBe(true);
-    const result = decisions.submit(asked.id, allow);
-    expect(decisions.awaitsAnswer).toBe(false);
-    await result;
-    expect(decisions.awaitsAnswer).toBe(false);
+    await decisions.submit(asked.id, allow);
+    decisions.dismiss(asked.id);
+    expect(seen).toEqual([["pending"], ["sending"], ["uncertain"], []]);
   });
 
   it("dismisses only an uncertain decision, without sending anything", async () => {

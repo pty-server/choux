@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import type { Session } from "@pty-server/protocol";
+  import type { TmuxWindowRef } from "../../registry/types";
   import { useServerRegistry } from "../../registry/context";
   import { reportTimesOf, type AgentPlacement } from "../../registry/agentPlacement";
   import AgentStatusBadge from "./AgentStatusBadge.svelte";
@@ -11,10 +12,10 @@
   interface Props {
     session: Session;
     serverId: string;
-    onFocusSession: () => void;
+    onOpenWindow: (window: TmuxWindowRef) => Promise<boolean>;
   }
 
-  let { session, serverId, onFocusSession }: Props = $props();
+  let { session, serverId, onOpenWindow }: Props = $props();
 
   const serverRegistry = useServerRegistry();
   const REFRESH_MS = 15_000;
@@ -61,9 +62,7 @@
   }
 
   async function selectWindow(window: TmuxWindow): Promise<void> {
-    onFocusSession();
-    if (!execEnabled) return;
-    if (await completeStdout("tmux", ["select-window", "-t", window.id]) === undefined) return;
+    if (!await onOpenWindow({ tmuxServer: snapshot?.tmuxServer, windowId: window.id })) return;
     const request = ++latestRequest;
     const relisted = await relistWindows(completeStdout, () => snapshot);
     if (relisted === undefined || request <= latestApplied) return;

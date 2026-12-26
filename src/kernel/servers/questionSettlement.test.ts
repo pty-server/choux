@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { QuestionOrigin } from "../../registry/types";
 import type { AgentStateData } from "./agentState";
-import { createSettledRequests, SETTLED_REQUEST_LIMIT, withdrawsQuestion, type AgentReport, type AskedQuestion } from "./questionSettlement";
+import { createSettledRequests, SETTLED_REQUEST_LIMIT, withdrawsQuestion, type AgentReport } from "./questionSettlement";
+import type { AskedQuestion } from "../../registry/agentWaits";
 
 function asked(origin: Partial<QuestionOrigin> = {}, place: Partial<AskedQuestion> = {}): AskedQuestion {
   return { serverId: "server-1", sessionId: "session-1", origin: { agent: "opencode", agentSessionId: "run-1", ...origin }, ...place };

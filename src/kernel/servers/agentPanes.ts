@@ -1,6 +1,7 @@
 import { isUnchangedSince, tmuxServerOf, unidentifiedPaneState, type AgentPlacement } from "../../registry/agentPlacement";
+import { isSameWait } from "../../registry/agentWaits";
 import { agentStateKey } from "../../registry/agentStateKey";
-import type { AgentState, TmuxPaneListing, TmuxView } from "../../registry/types";
+import type { AgentState, PromptOutcome, TmuxPaneListing, TmuxView } from "../../registry/types";
 import { reduceAgentState, type AgentStateData } from "./agentState";
 
 export interface AppliedReport {
@@ -34,6 +35,17 @@ export function applyAgentReport(placement: AgentPlacement, sessionId: string, d
   const previousKey = previous === undefined ? key : agentStateKey(previous);
   const others = previousKey === key && next !== undefined ? agentStates : without(agentStates, previousKey);
   return { previous, next, agentStates: next === undefined ? others : { ...others, [key]: next } };
+}
+
+export function withPromptOutcome(
+  { agentStates }: Pick<AgentPlacement, "agentStates">,
+  wait: AgentState,
+  promptOutcome: PromptOutcome,
+): AgentPlacement["agentStates"] {
+  return Object.fromEntries(Object.entries(agentStates).map(([key, state]) => {
+    const isUndecided = state.activity === "waiting" && state.promptOutcome === undefined;
+    return [key, isUndecided && isSameWait(wait, state) ? { ...state, promptOutcome } : state];
+  }));
 }
 
 function runsIn(agents: PaneAgents, pane: string, agent: string): boolean {

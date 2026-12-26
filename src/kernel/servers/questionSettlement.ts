@@ -1,4 +1,6 @@
-import type { PendingQuestion, QuestionOrigin } from "../../registry/types";
+import type { AskedQuestion } from "../../registry/agentWaits";
+import { bothNamed, sameWhenNamed } from "../../registry/identity";
+import type { QuestionOrigin } from "../../registry/types";
 import type { AgentStateData } from "./agentState";
 
 export const SETTLED_REQUEST_LIMIT = 200;
@@ -8,8 +10,6 @@ export interface AgentReport {
   readonly sessionId: string;
   readonly data: AgentStateData;
 }
-
-export type AskedQuestion = Pick<PendingQuestion, "serverId" | "sessionId" | "origin">;
 
 type ToolCallOutcome = "finished" | "denied" | "resumed";
 
@@ -34,14 +34,6 @@ export interface SettledRequests {
 
 const SETTLING_EVENTS = new Set(["PostToolUse", "PostToolUseFailure", "PermissionDenied"]);
 const SUBAGENT_TOOL = "Task";
-
-function bothNamed(one: string | undefined, other: string | undefined): boolean {
-  return one !== undefined && other !== undefined;
-}
-
-function sameWhenNamed(one: string | undefined, other: string | undefined): boolean {
-  return !bothNamed(one, other) || one === other;
-}
 
 function askedByReportedRun({ serverId, sessionId, data }: AgentReport, question: AskedQuestion): boolean {
   return question.serverId === serverId
