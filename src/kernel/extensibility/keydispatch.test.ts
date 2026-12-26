@@ -50,6 +50,21 @@ describe("dispatchReservedKeydown", () => {
     expect(event.stopPropagation).toHaveBeenCalled();
   });
 
+  it("runs find again from inside the find bar, and nothing else", () => {
+    const run = vi.fn();
+    const registry = registryWith("terminal.find", run);
+    registry.registerCommand({ id: "terminal.paste", title: "Paste", run });
+    const keybindings = { "Control+Shift+KeyF": "terminal.find", "Control+Shift+KeyV": "terminal.paste" };
+    const findInput = { ...elementLike("INPUT"), closest: (selector: string) => (selector === "[data-find-bar]" ? {} : null) };
+    const press = (code: string, target: unknown) =>
+      dispatchReservedKeydown({ ...makeMockEvent({ code, ctrlKey: true, shiftKey: true }), target }, registry, keybindings);
+
+    expect(press("KeyF", findInput)).toBe(true);
+    expect(press("KeyV", findInput)).toBe(false);
+    expect(press("KeyF", elementLike("INPUT"))).toBe(false);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves an unbound chord alone (passthrough-to-pty proof)", () => {
     const run = vi.fn();
     const registry = registryWith("test.cmd", run);

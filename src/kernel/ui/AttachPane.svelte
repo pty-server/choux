@@ -8,12 +8,13 @@
   import { PROTOCOL_VERSION } from "@pty-server/protocol";
   import { AttachController } from "../transport/attach";
   import type { AttachExitInfo } from "../transport/attach";
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { TerminalTheme } from "../../registry/terminalTheme";
   import { nativeSocketFactory } from "../transport/nativeTransport";
   import type { ServerTransport } from "../../registry/serverTransport";
   import { readClipboardText, writeClipboardText } from "../platform/clipboard";
   import { openExternalUrl } from "../platform/openUrl";
+  import FindBar from "./FindBar.svelte";
   import {
     clearActiveTerminalClipboard,
     decodeOsc52,
@@ -55,6 +56,9 @@
   let requestResize = $state<(() => void) | undefined>(undefined);
   let contextMenu = $state<{ x: number; y: number; hasSelection: boolean } | undefined>(undefined);
   let pendingPaste = $state<string | undefined>(undefined);
+  let findOpen = $state(false);
+  let findBar = $state<FindBar | undefined>(undefined);
+  let keyHeldOnFindClose: string | undefined;
 
   let cols = $state(0);
   let rows = $state(0);
@@ -157,6 +161,28 @@
     }, 60);
   }
 
+  async function openFind(): Promise<void> {
+    await tick();
+    if (document.querySelector('[aria-modal="true"]')) return;
+    findOpen = true;
+    findBar?.focusQuery();
+  }
+
+  function closeFind(heldKey: string | undefined): void {
+    findOpen = false;
+    keyHeldOnFindClose = heldKey;
+    terminal?.focus();
+  }
+
+  function keepHeldFindKeyFromPty(event: KeyboardEvent): void {
+    if (event.repeat && event.code === keyHeldOnFindClose) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    keyHeldOnFindClose = undefined;
+  }
+
   function runMenuCommand(action: () => void): void {
     contextMenu = undefined;
     action();
@@ -168,6 +194,7 @@
       copySelection,
       paste: pasteFromClipboard,
       selectAll: () => terminal?.selectAll(),
+      openFind,
     };
     setActiveTerminalClipboard(target);
     return () => clearActiveTerminalClipboard(target);
@@ -334,7 +361,11 @@
       onauxclick={handleAuxClick}
       onmouseup={handleMouseUp}
       onpastecapture={handlePaste}
+      onkeydowncapture={keepHeldFindKeyFromPty}
     ></div>
+    {#if findOpen && terminal}
+      <FindBar bind:this={findBar} {terminal} {theme} onClose={closeFind} />
+    {/if}
   </div>
 </div>
 
@@ -405,6 +436,7 @@
   }
 
   .container {
+    position: relative;
     flex: 1;
     min-width: 0;
     min-height: 0;

@@ -45,12 +45,17 @@ export function isTextEntryTarget(target: unknown): boolean {
   return typeof element.tagName === "string" && textEntryTags.has(element.tagName);
 }
 
+function staysAvailableInTextEntry(target: unknown, commandId: string | undefined): boolean {
+  const element = target as ElementLike | null | undefined;
+  return commandId === "terminal.find" && element?.closest?.("[data-find-bar]") != null;
+}
+
 export function dispatchReservedKeydown(
   event: ReservedKeyEvent,
   registry: KernelRegistry,
   keybindings: Readonly<Record<string, string>>,
 ): boolean {
-  if (keyCaptureActive() || isTextEntryTarget(event.target)) {
+  if (keyCaptureActive()) {
     return false;
   }
 
@@ -61,6 +66,10 @@ export function dispatchReservedKeydown(
   }
 
   const commandId = keybindings[accelerator];
+  if (isTextEntryTarget(event.target) && !staysAvailableInTextEntry(event.target, commandId)) {
+    return false;
+  }
+
   const command = commandId === undefined
     ? registry.resolveKeybinding(accelerator)
     : registry.getCommand(commandId);

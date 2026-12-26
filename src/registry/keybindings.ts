@@ -23,6 +23,11 @@ export const bindableCommands: readonly BindableCommand[] = [
     title: "Paste into terminal",
     defaultAccelerator: (isMac) => (isMac ? "Super+KeyV" : "Control+Shift+KeyV"),
   },
+  {
+    commandId: "terminal.find",
+    title: "Find in terminal",
+    defaultAccelerator: (isMac) => (isMac ? "Super+KeyF" : "Control+Shift+KeyF"),
+  },
   { commandId: "terminal.selectAll", title: "Select all in terminal" },
   { commandId: "session.new", title: "New session" },
   { commandId: "workspace.add", title: "Add workspace" },
@@ -39,10 +44,12 @@ export type ResolvedKeybindings = Readonly<Record<string, string>>;
 
 export function resolveKeybindings(overrides: KeybindingOverrides, isMac: boolean): ResolvedKeybindings {
   const resolved: Record<string, string> = {};
+  const chosenByUser = new Set(bindableCommands.map((command) => overrides[command.commandId]));
   for (const command of bindableCommands) {
     const override = overrides[command.commandId];
     if (override === null) continue;
     const accelerator = override ?? command.defaultAccelerator?.(isMac);
+    if (override === undefined && chosenByUser.has(accelerator)) continue;
     if (accelerator !== undefined && isValidAccelerator(accelerator)) {
       resolved[command.commandId] = accelerator;
     }

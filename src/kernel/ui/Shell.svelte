@@ -183,6 +183,7 @@
   registry.registerCommand({ id: "settings.open", title: "Open settings", run: () => { if (!settingsOpen) onToggleSettings(); } });
   registry.registerCommand({ id: "terminal.copy", title: "Copy selection", run: () => { void activeTerminalClipboard()?.copySelection(); } });
   registry.registerCommand({ id: "terminal.paste", title: "Paste into terminal", run: () => { void activeTerminalClipboard()?.paste(); } });
+  registry.registerCommand({ id: "terminal.find", title: "Find in terminal", run: () => { void activeTerminalClipboard()?.openFind(); } });
   registry.registerCommand({ id: "terminal.selectAll", title: "Select all in terminal", run: () => activeTerminalClipboard()?.selectAll() });
 
   $effect(() => {

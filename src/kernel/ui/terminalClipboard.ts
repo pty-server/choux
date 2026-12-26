@@ -6,6 +6,7 @@ export interface TerminalClipboardTarget {
   copySelection(): Promise<boolean>;
   paste(): Promise<void>;
   selectAll(): void;
+  openFind(): Promise<void>;
 }
 
 let active: TerminalClipboardTarget | undefined;

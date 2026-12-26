@@ -13,6 +13,7 @@ function target(): TerminalClipboardTarget {
     copySelection: async () => false,
     paste: async () => {},
     selectAll: () => {},
+    openFind: async () => {},
   };
 }
 
