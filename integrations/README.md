@@ -145,6 +145,13 @@ marketplace tracks this repository, so an updated hook arrives on its own.
 `claude plugin list` shows what is installed, and `claude plugin uninstall
 choux@pty-server` removes it.
 
+The plugin also carries a `ptys` skill, `claude-code/skills/ptys/SKILL.md`. It tells
+Claude Code to run dev servers, watchers and other long-running commands as ptys
+sessions, so you can see them in Choux, and how to wait for them, read their output
+and stop them. Claude picks it up on its own when it fits, or you can type
+`/choux:ptys`. `ptys read` and `ptys wait` need ptys 0.5.0 or newer; with an older
+version the rest of the skill still works.
+
 Upgrading from the manual install means removing it. The old copy and the plugin
 both fire otherwise, and one permission request opens two Choux dialogs:
 
@@ -361,8 +368,8 @@ On 2.x:
   their hook configuration, and the tests covering both scripts.
 - `claude-code/` — the Claude Code plugin: its manifest, the hook configuration
   wiring both scripts, and the `PermissionRequest` bridge and `choux.agent.state`
-  reporter themselves under `scripts/`. Published through
-  `.claude-plugin/marketplace.json` at the repository root.
+  reporter themselves under `scripts/`, plus the `ptys` skill under `skills/`.
+  Published through `.claude-plugin/marketplace.json` at the repository root.
 - `opencode/` - the OpenCode permission plugin, the `choux.agent.state` reporter,
   the `tui.js` and `server.js` entry points for OpenCode 2.x, permission settings,
   and the tests covering all of them.

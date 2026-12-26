@@ -83,3 +83,19 @@ describe("hooks", () => {
     expect(bridge.timeout).toBeGreaterThan(60);
   });
 });
+
+describe("skills", () => {
+  const skill = readFileSync(join(pluginRoot, "skills", "ptys", "SKILL.md"), "utf8");
+  const [, frontmatter, body] = /^---\n(.*?)\n---\n(.*)$/s.exec(skill) ?? [];
+
+  it("names the skill after its directory and says when to use it", () => {
+    expect(frontmatter).toMatch(/^name: ptys$/m);
+    expect(/^description: (.+)$/m.exec(frontmatter)?.[1].length).toBeLessThanOrEqual(1024);
+  });
+
+  it("shows only non-interactive ptys commands in its examples", () => {
+    const examples = [...body.matchAll(/```bash\n(.*?)```/gs)].flatMap(([, block]) => block.trim().split("\n"));
+    const commands = examples.map((line) => /^ptys (\w+)/.exec(line)?.[1]);
+    expect(new Set(commands)).toEqual(new Set(["list", "start", "wait", "read", "kill"]));
+  });
+});

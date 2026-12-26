@@ -10,7 +10,7 @@
     {
       "name": "choux",
       "source": "./integrations/claude-code",
-      "description": "Answer Claude Code permission requests in Choux, and show live agent status in its session list.",
+      "description": "Answer Claude Code permission requests in Choux, show live agent status in its session list, and run background commands as ptys sessions.",
       "category": "productivity"
     }
   ]
