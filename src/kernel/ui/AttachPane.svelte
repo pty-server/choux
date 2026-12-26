@@ -15,6 +15,9 @@
   import { readClipboardText, writeClipboardText } from "../platform/clipboard";
   import { openExternalUrl } from "../platform/openUrl";
   import FindBar from "./FindBar.svelte";
+  import type { FindBarSide } from "./findBarModel";
+  import LinkHint from "./LinkHint.svelte";
+  import { TerminalLinks, type HoveredLink } from "./terminalLinks";
   import {
     clearActiveTerminalClipboard,
     decodeOsc52,
@@ -58,6 +61,9 @@
   let pendingPaste = $state<string | undefined>(undefined);
   let findOpen = $state(false);
   let findBar = $state<FindBar | undefined>(undefined);
+  let findSide = $state<FindBarSide>("top");
+  let links: TerminalLinks | undefined;
+  let hoveredLink = $state.raw<HoveredLink | undefined>(undefined);
   let keyHeldOnFindClose: string | undefined;
 
   let cols = $state(0);
@@ -164,6 +170,7 @@
   async function openFind(): Promise<void> {
     await tick();
     if (document.querySelector('[aria-modal="true"]')) return;
+    if (!findOpen) findSide = "top";
     findOpen = true;
     findBar?.focusQuery();
   }
@@ -249,6 +256,14 @@
     // report behavior; TUI applications already manage those queries.
     term.loadAddon(new ImageAddon({ enableSizeReports: false }));
     term.loadAddon(new WebLinksAddon((_event, uri) => openExternalUrl(uri)));
+    const terminalLinks = new TerminalLinks({
+      terminal: term,
+      open: openExternalUrl,
+      onHover: (link) => {
+        hoveredLink = link;
+      },
+    });
+    links = terminalLinks;
     term.unicode.activeVersion = "11";
 
     // OSC 52 is what makes copying work without a mouse: tmux `set-clipboard on`
@@ -316,6 +331,7 @@
         },
         onStatus: (s) => {
           status = s;
+          if (s === "reconnecting") terminalLinks.dismiss();
         },
       });
 
@@ -340,6 +356,8 @@
       requestResize = undefined;
       controller?.close();
       terminal = undefined;
+      links = undefined;
+      terminalLinks.dispose();
       term.dispose();
     };
   });
@@ -357,6 +375,7 @@
     <div
       class="terminal-container"
       bind:this={container}
+      onpointerdowncapture={() => links?.pressStarted()}
       oncontextmenu={handleContextMenu}
       onauxclick={handleAuxClick}
       onmouseup={handleMouseUp}
@@ -364,7 +383,15 @@
       onkeydowncapture={keepHeldFindKeyFromPty}
     ></div>
     {#if findOpen && terminal}
-      <FindBar bind:this={findBar} {terminal} {theme} onClose={closeFind} />
+      <FindBar bind:this={findBar} bind:side={findSide} {terminal} {theme} onClose={closeFind} />
+    {/if}
+    {#if hoveredLink && terminal && !contextMenu}
+      <LinkHint
+        {terminal}
+        link={hoveredLink}
+        findBarAt={findOpen ? findSide : undefined}
+        onDisplay={(displayed) => links?.destinationDisplayed(displayed)}
+      />
     {/if}
   </div>
 </div>

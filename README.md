@@ -53,6 +53,10 @@ Choux reaches a ptys server in one of four ways, managed under **Manage servers*
 - **SSH** (desktop app only). Choux runs `ssh <host> ptys bridge --instance <name>` and talks to the remote daemon through that pipe, so nothing has to listen on the network and no token is needed. The remote host needs ptys 0.3.0 or newer with its daemon running, and key or agent authentication with a known host key: ssh runs non-interactively, so password and host-key prompts cannot be answered. When `ptys` is not on the remote non-interactive `PATH`, as with nvm, set the node bin directory, for example `/home/me/.nvm/versions/node/v24.21.0/bin`.
 - **WSL** (Windows only). ptys runs as an ordinary Linux install inside a WSL 2 distribution, and Choux runs `wsl.exe --exec ptys bridge --instance <name>` as the chosen Linux user, so nothing listens on the network and no token is needed. On launch Choux finds the daemons in distributions that are already running, and connected servers never boot a stopped distribution. If it finds none, **Run ptys in WSL** checks a distribution, installs ptys from npm and starts the daemon; checking a stopped distribution starts it. Node.js must already be installed in the distribution, for example with nvm - Choux does not install it. Requires WSL 2.0.0 or newer; WSL 1 distributions are not supported.
 
+## Links in the terminal
+
+Clicking a web address in the terminal opens it in your browser. Programs can also attach a link to other text (OSC 8 hyperlinks): hovering such a link shows the address it really opens before you click; on a touch screen the first tap shows the address and a second one opens it. Only `http` and `https` links open; Choux ignores links of any other kind.
+
 ## Find in the terminal
 
 **Find in terminal** in the command palette, or `Ctrl+Shift+F` (`Cmd+F` on macOS), searches the focused terminal. Enter goes to the next match, Shift+Enter to the previous one, and Escape closes the bar. The shortcut can be changed in Settings.

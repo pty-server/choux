@@ -1,13 +1,18 @@
 import { isTauriRuntime } from "../storage/tokenStore";
 
-export function openExternalUrl(uri: string): void {
+export function parseHttpUrl(uri: string): URL | undefined {
   let url: URL;
   try {
     url = new URL(uri);
   } catch {
-    return;
+    return undefined;
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return;
+  return url.protocol === "http:" || url.protocol === "https:" ? url : undefined;
+}
+
+export function openExternalUrl(uri: string): void {
+  const url = parseHttpUrl(uri);
+  if (url === undefined) return;
 
   if (isTauriRuntime()) {
     void import("@tauri-apps/plugin-opener")

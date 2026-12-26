@@ -9,10 +9,11 @@
   interface Props {
     terminal: Terminal;
     theme: TerminalTheme;
+    side?: FindBarSide;
     onClose: (heldKey: string | undefined) => void;
   }
 
-  let { terminal, theme, onClose }: Props = $props();
+  let { terminal, theme, side = $bindable("top"), onClose }: Props = $props();
 
   const edgeGapPx = 8;
   const imeProcessingKeyCode = 229;
@@ -21,7 +22,6 @@
   let queryInput: HTMLInputElement;
   let query = $state("");
   let caseSensitive = $state(false);
-  let side = $state<FindBarSide>("top");
   let announcement = $state("");
   let heldKey: string | undefined;
 
