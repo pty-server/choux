@@ -45,6 +45,7 @@ describe("terminal links", () => {
   let handler: ILinkHandler;
   let hovered: HoveredLink | undefined;
   const open = vi.fn();
+  const isClick = vi.fn(() => true);
 
   function hoverAndDisplay(uri: string): void {
     handler.hover!(click, uri, range);
@@ -53,9 +54,10 @@ describe("terminal links", () => {
 
   beforeEach(() => {
     open.mockReset();
+    isClick.mockReturnValue(true);
     hovered = undefined;
     screen = new RenderedTerminal();
-    links = new TerminalLinks({ terminal: screen, open, onHover: (link) => (hovered = link) });
+    links = new TerminalLinks({ terminal: screen, isClick, open, onHover: (link) => (hovered = link) });
     handler = screen.options.linkHandler!;
   });
 
@@ -75,6 +77,17 @@ describe("terminal links", () => {
     links.pressStarted();
     handler.activate(click, safe, range);
     expect(open).toHaveBeenCalledExactlyOnceWith(safe);
+  });
+
+  it("opens nothing and changes nothing when the gesture is not a click", () => {
+    hoverAndDisplay(safe);
+    const shown = hovered;
+    links.pressStarted();
+    isClick.mockReturnValue(false);
+    handler.activate(click, safe, range);
+    expect(isClick).toHaveBeenLastCalledWith(click);
+    expect(open).not.toHaveBeenCalled();
+    expect(hovered).toBe(shown);
   });
 
   it("hides the destination on leave", () => {
@@ -175,7 +188,7 @@ describe("terminal links", () => {
       passed.push(data);
       return false;
     });
-    links = new TerminalLinks({ terminal: screen, open, onHover: () => {} });
+    links = new TerminalLinks({ terminal: screen, isClick, open, onHover: () => {} });
     await screen.write(`${before}\x1b]8;;file:///b\x07b\x1b]8;;\x07\x1b]8;;file:///c\x07c`);
     expect(passed).toContain(";file:///b");
     expect(passed).not.toContain(";file:///c");

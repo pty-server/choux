@@ -17,6 +17,7 @@ export interface LinkTerminal extends Pick<Terminal, "buffer" | "onRender"> {
 
 interface TerminalLinksOptions {
   terminal: LinkTerminal;
+  isClick: (event: MouseEvent) => boolean;
   open: (uri: string) => void;
   onHover: (link: HoveredLink | undefined) => void;
 }
@@ -37,12 +38,14 @@ export class TerminalLinks {
   private uriShownAtPress: string | undefined;
   private linkInProgress = false;
 
-  constructor({ terminal, open, onHover }: TerminalLinksOptions) {
+  constructor({ terminal, isClick, open, onHover }: TerminalLinksOptions) {
     this.terminal = terminal;
     this.open = open;
     this.onHover = onHover;
     terminal.options.linkHandler = {
-      activate: (_event, uri, range) => this.activate(uri, range),
+      activate: (event, uri, range) => {
+        if (isClick(event)) this.activate(uri, range);
+      },
       hover: (_event, uri, range) => this.show(uri, range),
       leave: () => this.dismiss(),
     };

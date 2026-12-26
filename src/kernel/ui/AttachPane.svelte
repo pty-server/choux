@@ -17,7 +17,9 @@
   import FindBar from "./FindBar.svelte";
   import type { FindBarSide } from "./findBarModel";
   import LinkHint from "./LinkHint.svelte";
+  import { LinkClickDetector } from "./linkClick";
   import { TerminalLinks, type HoveredLink } from "./terminalLinks";
+  import { isMacPlatform } from "../extensibility/keydispatch";
   import {
     clearActiveTerminalClipboard,
     decodeOsc52,
@@ -63,6 +65,7 @@
   let findBar = $state<FindBar | undefined>(undefined);
   let findSide = $state<FindBarSide>("top");
   let links: TerminalLinks | undefined;
+  const linkClicks = new LinkClickDetector(isMacPlatform());
   let hoveredLink = $state.raw<HoveredLink | undefined>(undefined);
   let keyHeldOnFindClose: string | undefined;
 
@@ -255,9 +258,12 @@
     // Render image protocols without changing the terminal's window-size
     // report behavior; TUI applications already manage those queries.
     term.loadAddon(new ImageAddon({ enableSizeReports: false }));
-    term.loadAddon(new WebLinksAddon((_event, uri) => openExternalUrl(uri)));
+    term.loadAddon(new WebLinksAddon((event, uri) => {
+      if (linkClicks.isPlainLeftClick(event)) openExternalUrl(uri);
+    }));
     const terminalLinks = new TerminalLinks({
       terminal: term,
+      isClick: (event) => linkClicks.isPlainLeftClick(event),
       open: openExternalUrl,
       onHover: (link) => {
         hoveredLink = link;
@@ -376,6 +382,7 @@
       class="terminal-container"
       bind:this={container}
       onpointerdowncapture={() => links?.pressStarted()}
+      onmousedowncapture={(event) => linkClicks.pressed(event)}
       oncontextmenu={handleContextMenu}
       onauxclick={handleAuxClick}
       onmouseup={handleMouseUp}
