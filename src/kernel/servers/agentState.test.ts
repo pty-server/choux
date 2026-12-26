@@ -92,6 +92,12 @@ describe("reduceAgentState", () => {
     });
   });
 
+  it("ends a wait when the tool that asked fails", () => {
+    const waiting = reduce(undefined, "PermissionRequest", 10, { tool: "Bash", detail: "npm test", message: "Allow?" });
+
+    expect(reduce(waiting, "PostToolUseFailure", 20)).toMatchObject({ activity: "busy", waitingSince: undefined, tool: undefined, message: undefined });
+  });
+
   it("resumes the approved tool", () => {
     const waiting = reduce(undefined, "PermissionRequest", 10, { tool: "Bash", detail: "npm test", message: "Allow?" });
     const resumed = reduce(waiting, "PreToolUse", 20, { tool: "Bash", detail: "npm test", permissionDecision: "approved", permissionId: "per_1" });

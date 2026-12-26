@@ -307,7 +307,7 @@ the closest of them rather than invent a name, which would simply be dropped.
 | `event` | Shown as |
 | --- | --- |
 | `SessionStart` | Idle, with no subagents |
-| `UserPromptSubmit`, `PostToolUse`, `PermissionDenied`, `PostCompact` | Working |
+| `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `PostCompact` | Working |
 | `PreToolUse` | the `tool` name; a `Task` tool also counts a subagent |
 | `PermissionRequest`, `Notification` | Awaiting approval |
 | `SubagentStart` | one more subagent |
