@@ -17,6 +17,16 @@ MAX_DIFF_LENGTH = 24_000
 MIN_DIFF_LENGTH = 1_000
 MAX_EVENT_BYTES = 60_000
 MAX_IDENTIFIER_LENGTH = 512
+MIN_ARGUMENT_LENGTH = 100
+ARGUMENT_TITLES = ("Arguments", "Other arguments")
+TRUNCATED = "\n\n[truncated]"
+SHOWN_ARGUMENTS = {
+    "Bash": {"command": str, "dangerouslyDisableSandbox": bool},
+    "Edit": {"file_path": str, "old_string": str, "new_string": str, "replace_all": bool},
+    "Write": {"file_path": str, "content": str},
+    "Read": {"file_path": str, "offset": int, "limit": int, "pages": str},
+    "WebFetch": {"url": str, "prompt": str},
+}
 SCOPES = {
     "localSettings": " for this project",
     "projectSettings": " for this project",
@@ -56,10 +66,10 @@ def as_text(value: Any) -> str:
         return repr(value)
 
 
-def clipped(value: str) -> str:
-    if len(value) <= MAX_MESSAGE_LENGTH:
+def clipped(value: str, limit: int = MAX_MESSAGE_LENGTH) -> str:
+    if len(value) <= limit:
         return value
-    return f"{value[:MAX_MESSAGE_LENGTH]}\n\n[truncated]"
+    return f"{value[:limit]}{TRUNCATED}"
 
 
 def preview(value: str) -> str:
@@ -295,6 +305,31 @@ def fit_diffs(question: dict[str, Any]) -> None:
         limit //= 2
 
 
+def fit_arguments(question: dict[str, Any]) -> None:
+    listed = [
+        (field, field["value"])
+        for block in question["data"].get("blocks", []) if block.get("title") in ARGUMENT_TITLES
+        for field in block["fields"]
+    ]
+    limit = MAX_MESSAGE_LENGTH
+    while listed and limit > MIN_ARGUMENT_LENGTH and event_bytes(question) > MAX_EVENT_BYTES:
+        limit //= 2
+        for field, value in listed:
+            field["value"] = clipped(value, limit)
+
+
+def announce_cuts(question: dict[str, Any]) -> None:
+    data = question["data"]
+    texts = [
+        data["message"],
+        *(option.get("description", "") for option in data["options"]),
+        *(field["value"] for block in data.get("blocks", []) for field in block.get("fields", [])),
+    ]
+    if any(text.endswith(TRUNCATED) for text in texts):
+        summary, separator, rest = data["message"].partition("\n")
+        data["message"] = f"{summary} Not everything is shown.{separator}{rest}"
+
+
 def edit_question(tool_input: dict[str, Any], description: str | None, suggestions: list[dict[str, Any]]) -> dict[str, Any]:
     return diff_question(
         "Change a file",
@@ -333,7 +368,27 @@ def humanized(key: str) -> str:
     return spaced[0].upper() + spaced[1:].lower() if spaced else key
 
 
-def mcp_question(tool_name: str, tool_input: dict[str, Any], description: str | None, cwd: object, suggestions: list[dict[str, Any]]) -> dict[str, Any] | None:
+def argument_fields(tool_input: dict[str, Any], shown: dict[str, type]) -> list[dict[str, str]]:
+    fields: dict[str, str] = {}
+    for key, value in tool_input.items():
+        if key in shown and isinstance(value, shown[key]):
+            continue
+        label = humanized(key) or json.dumps(key)
+        copies = (f"{label} ({copy})" for copy in range(2, len(tool_input) + 2))
+        unique = next(name for name in (label, *copies) if name not in fields)
+        fields[unique] = clipped(as_text(value).strip() or json.dumps(value))
+    return [{"label": label, "value": value} for label, value in fields.items()]
+
+
+def add_other_arguments(question: dict[str, Any], tool_name: str, tool_input: dict[str, Any], description: str | None) -> None:
+    describes = tool_name in ("Bash", "Edit", "Write") and description is not None
+    shown = {**SHOWN_ARGUMENTS[tool_name], **({"description": str} if describes else {})}
+    fields = argument_fields(tool_input, shown)
+    if fields:
+        question["data"]["blocks"].append({"kind": "fields", "title": "Other arguments", "fields": fields})
+
+
+def mcp_question(tool_name: str, tool_input: dict[str, Any], cwd: object, suggestions: list[dict[str, Any]]) -> dict[str, Any] | None:
     """An MCP tool has no shape this hook can know, so its arguments are listed as
     they arrive - with a `command` argument hoisted into a command block."""
     parts = tool_name.split("__", 2)
@@ -353,15 +408,8 @@ def mcp_question(tool_name: str, tool_input: dict[str, Any], description: str | 
             **({"badges": cut} if cut else {}),
         })
 
-    hoisted = {"command", "cwd", "description"} if blocks else {"description"}
-    fields = []
-    for key, value in tool_input.items():
-        if key in hoisted:
-            continue
-        text = value if isinstance(value, str) else as_text(value)
-        if not text.strip():
-            continue
-        fields.append({"label": humanized(key), "value": clipped(text.strip())})
+    hoisted = {"command": str, "cwd": str} if blocks else {}
+    fields = argument_fields(tool_input, hoisted)
     if fields:
         blocks.append({"kind": "fields", "title": "Arguments", "fields": fields})
 
@@ -369,7 +417,7 @@ def mcp_question(tool_name: str, tool_input: dict[str, Any], description: str | 
         "type": "choux.question",
         "data": {
             "title": "Run an MCP tool",
-            "message": description or f"Claude Code wants to run {tool} on the {server} MCP server.",
+            "message": f"Claude Code wants to run {tool} on the {server} MCP server.",
             "options": [allow_option(), *suggestions, deny_option()],
             **({"blocks": blocks} if blocks else {}),
         },
@@ -454,7 +502,7 @@ def question_for(request: dict[str, Any], asked_at: int) -> tuple[dict[str, Any]
 
     details = (
         {key: value for key, value in tool_input.items() if key != "description"}
-        if isinstance(tool_input, dict)
+        if isinstance(tool_input, dict) and description is not None
         else tool_input
     )
     command = details.get("command") if isinstance(details, dict) else None
@@ -478,10 +526,14 @@ def question_for(request: dict[str, Any], asked_at: int) -> tuple[dict[str, Any]
     elif tool_name == "WebFetch" and isinstance(tool_input.get("url"), str):
         question = fetch_question(tool_input, suggestions)
     else:
-        served = mcp_question(tool_name, tool_input, description, request.get("cwd"), suggestions) if isinstance(tool_name, str) and tool_name.startswith("mcp__") else None
+        served = mcp_question(tool_name, tool_input, request.get("cwd"), suggestions) if isinstance(tool_name, str) and tool_name.startswith("mcp__") else None
         question = served if served is not None else generic_question(tool_name, description, details, suggestions)
+    if "blocks" in question["data"] and tool_name in SHOWN_ARGUMENTS:
+        add_other_arguments(question, tool_name, tool_input, description)
     question["data"]["origin"] = origin_for(request, asked_at)
     fit_diffs(question)
+    fit_arguments(question)
+    announce_cuts(question)
     return question, updates, None
 
 

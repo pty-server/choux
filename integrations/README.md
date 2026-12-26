@@ -88,8 +88,9 @@ limit past which the rest are counted. The command block
 does not claim a working directory - Codex reports the turn's `cwd`, which is not
 necessarily where the command runs. Every other tool, including MCP and extension
 tools under their own canonical names, is sent as a `fields` block built from an
-allowlist of useful arguments, falling back to a clipped preview. A note left on
-**Deny** becomes the reason Codex is given.
+allowlist of useful arguments, falling back to a clipped preview. Arguments of any
+request outside that list are named under **Not shown**, without their values. A
+note left on **Deny** becomes the reason Codex is given.
 
 The dialog offers **Allow** and **Deny** only. Codex's `PermissionRequest` hook
 accepts nothing else - a persistent rule or a changed permission mode would be
@@ -163,7 +164,10 @@ monospace panel with its working directory and a badge when the sandbox is off.
 and what is being asked of it. `Edit` and `Write` are sent as a `diff` block:
 `Edit` diffs its replaced text against the replacement, `Write` shows its
 content as entirely new. Long content is cut, and a badge says how many
-characters are not shown. Every other tool keeps the plain text rendering.
+characters are not shown. Arguments of these tools with no place of their own are
+listed under **Other arguments**. An MCP tool is always named together with its
+server, and all its arguments are listed. Every other tool keeps the plain text
+rendering.
 
 Answers keep Claude Code's own yes/no wording rather than an allow/deny one of
 their own. Beyond **Yes** and **No**, the dialog offers whatever Claude Code

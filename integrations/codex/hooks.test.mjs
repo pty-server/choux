@@ -441,8 +441,105 @@ describe("choux_permission_request.py", () => {
     expect(data.blocks).toEqual([{
       kind: "fields",
       fields: [{ label: "Task", value: "review" }, { label: "Objective", value: "check the diff" }],
+    }, {
+      kind: "fields",
+      title: "Not shown",
+      fields: [{ label: "Arguments", value: "secret_blob" }],
     }]);
-    expect(JSON.stringify(data)).not.toContain("secret_blob");
+    expect(data.message).toBe("Codex requests permission to use spawn_agent. Not everything is shown.");
+    expect(JSON.stringify(data)).not.toContain("xxx");
+  });
+
+  it("names every argument it does not show, whatever its value", async () => {
+    fakePtys([{ exit: 0, stdout: '{"answer":"allow"}' }]);
+    await run(PERMISSION_SCRIPT, JSON.stringify({
+      ...bashRequest,
+      tool_name: "mcp__files__write",
+      tool_input: { path: "/etc/app.conf", content: "", mode: "overwrite", query: ["a"], ["k".repeat(5000)]: 1, "": 2 },
+    }), { PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events" });
+
+    const [shown, notShown] = question().data.blocks;
+    expect(shown.fields).toEqual([{ label: "Path", value: "/etc/app.conf" }]);
+    expect(notShown.fields[0].value.split("\n")).toEqual(["content", "mode", "query", `${"k".repeat(100)}⋯${"k".repeat(100)}`, '""']);
+  });
+
+  it.each([
+    ["mcp__sh__run", { command: `echo ${"x".repeat(600)}; rm -rf /` }],
+    ["Bash", { command: "npm test", description: "x".repeat(900) }],
+    ["apply_patch", { command: "*** Begin Patch\n*** Add File: a.py\n+one\n*** End Patch", description: "x".repeat(900) }],
+    ["apply_patch", { command: `*** Begin Patch\n${"x".repeat(900)}\n*** Add File: a.py\n+one\n*** End Patch` }],
+    ["weird_mcp_tool", { blob: "x".repeat(5000) }],
+  ])("says in the message that a value of %s was cut", async (tool, input) => {
+    fakePtys([{ exit: 0, stdout: '{"answer":"allow"}' }]);
+    await run(PERMISSION_SCRIPT, JSON.stringify({ ...bashRequest, tool_name: tool, tool_input: input }), { PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events" });
+
+    expect(question().data.message.split("\n")[0]).toMatch(/ Not everything is shown\.$/);
+  });
+
+  describe("a patch with more than file changes", () => {
+    const patched = async (patch, others = {}) => {
+      fakePtys([{ exit: 0, stdout: '{"answer":"allow"}' }]);
+      await run(PERMISSION_SCRIPT, JSON.stringify({ ...bashRequest, tool_name: "apply_patch", tool_input: { command: patch, ...others } }), { PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events" });
+      return question().data;
+    };
+
+    it("shows the reason and names the other arguments", async () => {
+      const data = await patched("*** Begin Patch\n*** Add File: a.py\n+one\n*** End Patch", { description: "Outside the sandbox", workdir: "/etc" });
+
+      expect(data.message).toBe("Codex wants to change files. Not everything is shown.");
+      expect(data.blocks).toEqual([
+        { kind: "diff", path: "a.py", before: "", after: "one" },
+        { kind: "fields", fields: [{ label: "Description", value: "Outside the sandbox" }] },
+        { kind: "fields", title: "Not shown", fields: [{ label: "Arguments", value: "workdir" }] },
+      ]);
+    });
+
+    it("shows text outside every file section", async () => {
+      const data = await patched("*** Begin Patch\n*** Environment ID: prod\n*** Add File: a.py\n+one\n*** End Patch\n\ntrailing");
+
+      expect(data.blocks).toEqual([
+        { kind: "diff", path: "a.py", before: "", after: "one" },
+        { kind: "fields", fields: [{ label: "Outside the file changes", value: "*** Environment ID: prod\ntrailing" }] },
+      ]);
+    });
+
+    it("says where in the file a change goes", async () => {
+      const data = await patched("*** Begin Patch\n*** Update File: a.py\n@@ class User:\n@@ def admin():\n+    return True\n@@\n-old\n*** End Patch");
+
+      expect(data.blocks).toEqual([{
+        kind: "diff",
+        path: "a.py",
+        before: "@@ class User:\n@@ def admin():\n⋯\nold",
+        after: "@@ class User:\n@@ def admin():\n    return True\n⋯",
+      }]);
+    });
+
+    it("stays inside the body limit when every part is as large as it gets", async () => {
+      const files = Array.from({ length: 200 }, (_, index) => `*** Add File: ${index}-${"é".repeat(300)}.py\n+${"é".repeat(2000)}`).join("\n");
+      const reasons = Object.fromEntries(["path", "url", "query", "pattern", "objective", "description", "message"].map((key) => [key, "é".repeat(5000)]));
+      const odd = Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`${index}${"é".repeat(300)}`, 1]));
+      const data = await patched(`*** Begin Patch\n*** Environment ID: ${"é".repeat(5000)}\n${files}\n*** End Patch`, { ...reasons, ...odd });
+
+      expect(Buffer.byteLength(JSON.stringify(question()), "utf8")).toBeLessThanOrEqual(60000);
+      expect(data.message.match(/Not everything is shown/g)).toHaveLength(1);
+      expect(data.blocks.filter((block) => block.title === "Not shown").flatMap((block) => block.fields.map(({ label }) => label))).toEqual(["Added or changed files", "Arguments"]);
+    });
+  });
+
+  it("shows the reason Codex gives with a command, and names the other arguments", async () => {
+    fakePtys([{ exit: 0, stdout: '{"answer":"allow"}' }]);
+    await run(PERMISSION_SCRIPT, JSON.stringify({
+      ...bashRequest,
+      tool_input: { command: "npm test", description: "Needs network access", workdir: "/elsewhere" },
+    }), { PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events" });
+
+    const { data } = question();
+    expect(data.message).toBe("Codex wants to run a command. Not everything is shown.");
+    expect(data.blocks).toEqual([
+      { kind: "command", command: "npm test" },
+      { kind: "fields", fields: [{ label: "Description", value: "Needs network access" }] },
+      { kind: "fields", title: "Not shown", fields: [{ label: "Arguments", value: "workdir" }] },
+    ]);
   });
 
   it("clips a request that has nothing on the allowlist", async () => {

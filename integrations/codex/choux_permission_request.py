@@ -23,6 +23,9 @@ MAX_NAME_LENGTH = 200
 MAX_NAMES_BYTES = 4_000
 NOTICE_BYTES = 9_000
 DELETE_TITLE = "Delete a file"
+NOT_SHOWN_TITLE = "Not shown"
+INCOMPLETE = " Not everything is shown"
+TRUNCATED = "\n\n[truncated]"
 
 # Codex sends the canonical payload name, not the matcher alias: `apply_patch` rather
 # than Write/Edit, `spawn_agent` rather than Agent.
@@ -87,7 +90,7 @@ def as_text(value: Any) -> str:
 def clipped(value: str, limit: int = MAX_BLOCK_LENGTH) -> str:
     if len(value) <= limit:
         return value
-    return f"{value[:limit]}\n\n[truncated]"
+    return f"{value[:limit]}{TRUNCATED}"
 
 
 def cut_badges(limit: int, *texts: str) -> list[str]:
@@ -127,24 +130,23 @@ def command_block(command: str, badges: list[str]) -> dict[str, Any]:
     return {"kind": "command", "command": clipped(command), **({"badges": shown} if shown else {})}
 
 
-def command_question(command: str) -> dict[str, Any]:
+def command_question(command: str, tool_input: dict[str, Any]) -> dict[str, Any]:
     """Codex reports the turn's `cwd`, which need not be the command's effective
     workdir, so the block carries no working directory."""
-    return question(
-        "Run a command",
-        "Codex wants to run a command.",
-        [command_block(command, [])],
-    )
+    asked = question("Run a command", "Codex wants to run a command.", [command_block(command, [])])
+    return with_blocks(asked, argument_blocks(without_command(tool_input)))
 
 
-def patch_sections(patch: str) -> list[dict[str, Any]]:
-    """Split Codex's apply_patch envelope into file sections without applying it."""
+def patch_sections(patch: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """Split Codex's apply_patch envelope into file sections, and the text outside of
+    them, without applying it."""
     headers = (
         ("*** Update File: ", "update"),
         ("*** Add File: ", "add"),
         ("*** Delete File: ", "delete"),
     )
     sections: list[dict[str, Any]] = []
+    outside: list[str] = []
     current: dict[str, Any] | None = None
     for line in (raw.removesuffix("\r") for raw in patch.split("\n")):
         updating = current is not None and current["action"] == "update"
@@ -164,19 +166,24 @@ def patch_sections(patch: str) -> list[dict[str, Any]]:
             continue
         elif current is not None:
             current["lines"].append(line)
+        elif marker and marker not in ("*** Begin Patch", "*** End Patch"):
+            outside.append(marker)
     if current is not None:
         sections.append(current)
-    return sections
+    return sections, outside
 
 
 def diff_sides(lines: list[str], action: str) -> tuple[str, str]:
     before: list[str] = []
     after: list[str] = []
+    follows_change = False
     for line in lines:
-        if line.startswith("@@"):
-            if before or after:
-                before.append("⋯")
-                after.append("⋯")
+        starts_hunk = line.startswith("@@")
+        if starts_hunk:
+            location = [line] if line.strip("@ ") else []
+            heading = [*(["⋯"] if follows_change else []), *location]
+            before.extend(heading)
+            after.extend(heading)
         elif line.startswith("+"):
             after.append(line[1:])
         elif line.startswith("-"):
@@ -191,6 +198,7 @@ def diff_sides(lines: list[str], action: str) -> tuple[str, str]:
         else:
             before.append(line)
             after.append(line)
+        follows_change = not starts_hunk
     return "\n".join(before), "\n".join(after)
 
 
@@ -219,10 +227,6 @@ def section_blocks(section: dict[str, Any]) -> list[dict[str, Any]]:
     return blocks
 
 
-def patch_blocks(patch: str) -> list[dict[str, Any]]:
-    return [block for section in patch_sections(patch) for block in section_blocks(section)]
-
-
 def is_deletion(block: dict[str, Any]) -> bool:
     return block.get("title") == DELETE_TITLE
 
@@ -230,13 +234,20 @@ def is_deletion(block: dict[str, Any]) -> bool:
 def file_name(block: dict[str, Any]) -> str:
     path = block["path"] if block["kind"] == "diff" else block["fields"][0]["value"]
     moved = [badge for badge in block.get("badges", []) if badge.startswith("moved from ")]
-    name = f"{path} ({moved[0]})" if moved else path
+    return abbreviated(f"{path} ({moved[0]})" if moved else path)
+
+
+def argument_name(key: str) -> str:
+    return abbreviated(key if key.strip() and key.isprintable() else json.dumps(key))
+
+
+def abbreviated(name: str) -> str:
     if len(name) <= MAX_NAME_LENGTH:
         return name
     return f"{name[:MAX_NAME_LENGTH // 2]}⋯{name[-(MAX_NAME_LENGTH // 2):]}"
 
 
-def listed_names(names: list[str]) -> str:
+def listed_names(names: list[str], noun: str = "file") -> str:
     listed: list[str] = []
     available = MAX_NAMES_BYTES
     for name in names:
@@ -246,7 +257,7 @@ def listed_names(names: list[str]) -> str:
         listed.append(name)
     unnamed = len(names) - len(listed)
     if unnamed:
-        listed.append(f"{unnamed} more {'file' if unnamed == 1 else 'files'}, too many to name")
+        listed.append(f"{unnamed} more {noun if unnamed == 1 else f'{noun}s'}, too many to name")
     return "\n".join(listed)
 
 
@@ -257,7 +268,7 @@ def omitted_block(omitted: list[dict[str, Any]]) -> dict[str, Any]:
     )
     return {
         "kind": "fields",
-        "title": "Not shown",
+        "title": NOT_SHOWN_TITLE,
         "fields": [{"label": label, "value": listed_names(names)} for label, names in groups if names],
     }
 
@@ -280,10 +291,10 @@ def incomplete_notice(total: int, omitted: int, cut: int) -> str:
         counts.append(f"{omitted} {changes} {'is' if omitted == 1 else 'are'} left out")
     if cut:
         counts.append(f"{cut} {'' if omitted else f'{changes} '}{'is' if cut == 1 else 'are'} cut short")
-    return f" Not everything is shown: {', '.join(counts)}." if counts else ""
+    return f"{INCOMPLETE}: {', '.join(counts)}." if counts else ""
 
 
-def fitted(prepared: dict[str, Any]) -> dict[str, Any]:
+def fitted(prepared: dict[str, Any], max_bytes: int) -> dict[str, Any]:
     data = prepared["data"]
     blocks = data["blocks"]
     if any(block["kind"] == "command" for block in blocks):
@@ -297,48 +308,75 @@ def fitted(prepared: dict[str, Any]) -> dict[str, Any]:
             shown = [*badges, *cut_badges(limit, before, after)]
             if shown:
                 block["badges"] = shown
-        if limit <= MIN_DIFF_LENGTH or json_bytes(prepared) <= MAX_EVENT_BYTES:
+        if limit <= MIN_DIFF_LENGTH or json_bytes(prepared) <= max_bytes:
             break
         limit //= 2
     shortened = {id(block) for block, before, after, _ in diffs if cut_badges(limit, before, after)}
     kept = blocks
-    if json_bytes(prepared) > MAX_EVENT_BYTES:
+    if json_bytes(prepared) > max_bytes:
         overhead = json_bytes({**prepared, "data": {**data, "blocks": []}})
-        data["blocks"] = blocks_that_fit(blocks, MAX_EVENT_BYTES - overhead - NOTICE_BYTES)
+        data["blocks"] = blocks_that_fit(blocks, max_bytes - overhead - NOTICE_BYTES)
         kept = data["blocks"][:-1]
     cut = sum(id(block) in shortened for block in kept)
     data["message"] += incomplete_notice(len(blocks), len(blocks) - len(kept), cut)
     return prepared
 
 
-def patch_question(patch: str) -> dict[str, Any]:
-    blocks = patch_blocks(patch)
-    return question(
-        "Apply a patch",
-        "Codex wants to change files.",
-        blocks or [command_block(patch, ["patch"])],
-    )
+def patch_question(patch: str, tool_input: dict[str, Any], origin: dict[str, Any]) -> dict[str, Any]:
+    sections, outside = patch_sections(patch)
+    changes = [block for section in sections for block in section_blocks(section)]
+    text_outside = clipped("\n".join(outside), MAX_FIELD_LENGTH) if changes else ""
+    details = [{"kind": "fields", "fields": [{"label": "Outside the file changes", "value": text_outside}]}] if text_outside else []
+    details.extend(argument_blocks(without_command(tool_input)))
+    built = question("Apply a patch", "Codex wants to change files.", changes or [command_block(patch, ["patch"])])
+    built["data"]["origin"] = origin
+    return with_blocks(fitted(built, MAX_EVENT_BYTES - json_bytes(details) - len(INCOMPLETE)), details)
 
 
-def listed_fields(tool_input: dict[str, Any]) -> list[dict[str, str]]:
-    return [
-        {"label": label, "value": clipped(tool_input[key].strip(), MAX_FIELD_LENGTH)}
-        for key, label in FIELD_LABELS
-        if isinstance(tool_input.get(key), str) and tool_input[key].strip()
-    ]
+def listed_arguments(tool_input: dict[str, Any]) -> dict[str, str]:
+    return {key: label for key, label in FIELD_LABELS if isinstance(tool_input.get(key), str) and tool_input[key].strip()}
+
+
+def without_command(tool_input: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in tool_input.items() if key != "command"}
+
+
+def argument_blocks(tool_input: dict[str, Any]) -> list[dict[str, Any]]:
+    listed = listed_arguments(tool_input)
+    fields = [{"label": label, "value": clipped(tool_input[key].strip(), MAX_FIELD_LENGTH)} for key, label in listed.items()]
+    omitted = [argument_name(key) for key in tool_input if key not in listed]
+    blocks: list[dict[str, Any]] = [{"kind": "fields", "fields": fields}] if fields else []
+    if omitted:
+        blocks.append({"kind": "fields", "title": NOT_SHOWN_TITLE, "fields": [{"label": "Arguments", "value": listed_names(omitted, "argument")}]})
+    return blocks
+
+
+def is_incomplete(block: dict[str, Any]) -> bool:
+    return block.get("title") == NOT_SHOWN_TITLE or any(field["value"].endswith(TRUNCATED) for field in block["fields"])
+
+
+def with_blocks(prepared: dict[str, Any], added: list[dict[str, Any]]) -> dict[str, Any]:
+    if not added:
+        return prepared
+    data = prepared["data"]
+    data["blocks"] = [*data.get("blocks", []), *added]
+    if INCOMPLETE not in data["message"] and any(is_incomplete(block) for block in added):
+        data["message"] += f"{INCOMPLETE}."
+    return prepared
 
 
 def generic_question(tool_name: object, tool_input: object) -> dict[str, Any]:
     title = "Codex permission request"
     message = f"Codex requests permission to use {tool_name or 'a tool'}."
-    fields = listed_fields(tool_input) if isinstance(tool_input, dict) else []
-    if fields:
-        return question(title, message, [{"kind": "fields", "fields": fields}])
+    if isinstance(tool_input, dict) and listed_arguments(tool_input):
+        return with_blocks(question(title, message, []), argument_blocks(tool_input))
 
     detail = as_text(tool_input)
     if not detail or detail in ("null", "{}"):
         return question(title, message, [])
-    return question(title, "\n".join([message, "", "Request:", clipped(detail)]), [])
+    shown = clipped(detail)
+    summary = message if shown == detail else f"{message}{INCOMPLETE}."
+    return question(title, "\n".join([summary, "", "Request:", shown]), [])
 
 
 def identifier(value: object) -> str | None:
@@ -376,15 +414,15 @@ def question_for(request: dict[str, Any], asked_at: int) -> dict[str, Any]:
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
     usable = isinstance(command, str) and command.strip()
 
-    is_patch = tool_name == "apply_patch" and usable
-    if is_patch:
-        built = patch_question(command.strip())
-    elif tool_name == "Bash" and usable:
-        built = command_question(command.strip())
+    origin = origin_for(request, asked_at)
+    if tool_name == "apply_patch" and usable:
+        return patch_question(command.strip(), tool_input, origin)
+    if tool_name == "Bash" and usable:
+        built = command_question(command.strip(), tool_input)
     else:
         built = generic_question(tool_name, tool_input)
-    built["data"]["origin"] = origin_for(request, asked_at)
-    return fitted(built) if is_patch else built
+    built["data"]["origin"] = origin
+    return built
 
 
 def codex_decision(decision: dict[str, Any]) -> None:

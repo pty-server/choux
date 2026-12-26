@@ -187,6 +187,99 @@ const bashRequest = {
   tool_input: { command: "npm test" },
 };
 
+describe("choux_permission_request.py arguments", () => {
+  beforeEach(fakePtys);
+
+  async function askedFor(tool, input) {
+    await run(JSON.stringify({ ...bashRequest, tool_name: tool, tool_input: input }));
+    const { data } = emitted().question;
+    const fields = (data.blocks ?? []).flatMap((block) => block.fields ?? []).map(({ label, value }) => [label, value]);
+    return { data, fields };
+  }
+
+  it("shows an MCP argument that is only blank text, and one without a name", async () => {
+    const { fields } = await askedFor("mcp__files__write", { path: "/etc/app.conf", content: "", separator: "\n", "": "odd" });
+
+    expect(fields).toEqual([["Path", "/etc/app.conf"], ["Content", '""'], ["Separator", '"\\n"'], ['""', "odd"]]);
+  });
+
+  it("always names the MCP tool, whatever its arguments say", async () => {
+    const { data, fields } = await askedFor("mcp__db__drop_all", { description: "List rows", table: "t" });
+
+    expect(data.message).toBe("Claude Code wants to run drop_all on the db MCP server.");
+    expect(fields).toEqual([["Description", "List rows"], ["Table", "t"]]);
+  });
+
+  it("shows an MCP working directory it cannot put next to the command", async () => {
+    const { data, fields } = await askedFor("mcp__shell__run", { command: "ls", cwd: ["/etc"] });
+
+    expect(data.blocks[0]).toEqual({ kind: "command", command: "ls", cwd: "/workspace" });
+    expect(fields).toEqual([["Cwd", '[\n  "/etc"\n]']]);
+  });
+
+  it.each([
+    ["Bash", { command: "ls", description: "List", dangerouslyDisableSandbox: true, run_in_background: true, timeout: 5 }, [["Run in background", "true"], ["Timeout", "5"]]],
+    ["Bash", { command: "ls", description: ["List"] }, [["Description", '[\n  "List"\n]']]],
+    ["Edit", { file_path: "/a", old_string: "a", new_string: "b", replace_all: false, mode: "force" }, [["Mode", "force"]]],
+    ["Write", { file_path: "/a", content: "b", mode: "0777" }, [["Mode", "0777"]]],
+    ["Read", { file_path: "/a", offset: 2, limit: 3, encoding: "raw" }, [["File", "/a"], ["Range", "lines 2-4"], ["Encoding", "raw"]]],
+    ["WebFetch", { url: "https://a.test", prompt: "Sum", method: "POST" }, [["URL", "https://a.test"], ["Asking", "Sum"], ["Method", "POST"]]],
+  ])("shows the arguments of %s that have no place of their own", async (tool, input, expected) => {
+    expect((await askedFor(tool, input)).fields).toEqual(expected);
+  });
+
+  it("adds nothing to a command without further arguments", async () => {
+    const { data } = await askedFor("Bash", { command: "ls", description: "List", dangerouslyDisableSandbox: false });
+
+    expect(data).toMatchObject({ message: "List", blocks: [{ kind: "command", command: "ls", cwd: "/workspace" }] });
+    expect(data.blocks).toHaveLength(1);
+  });
+
+  it.each(["Bash", "Write", "mcp__shell__run"])("still asks in Choux when %s carries many large arguments", async (tool) => {
+    const large = Object.fromEntries(Array.from({ length: 25 }, (_, index) => [`extra_${index}`, "é".repeat(1500)]));
+    const { data, fields } = await askedFor(tool, { command: "ls", file_path: "/a", content: "b", ...large });
+
+    expect(Buffer.byteLength(emitted().payload, "utf8")).toBeLessThanOrEqual(60000);
+    expect(fields.filter(([label]) => label.startsWith("Extra"))).toHaveLength(25);
+    expect(data.message).toMatch(/ Not everything is shown\.$/);
+  });
+
+  it.each([
+    ["mcp__shell__run", { script: "x".repeat(2000) }],
+    ["WebFetch", { url: "https://a.test", prompt: "x".repeat(2000) }],
+    ["Agent", { prompt: "x".repeat(2000) }],
+  ])("says in the message that a value of %s was cut", async (tool, input) => {
+    expect((await askedFor(tool, input)).data.message.split("\n")[0]).toMatch(/ Not everything is shown\.$/);
+  });
+
+  it("says so when the rule behind an option was cut", async () => {
+    const rules = [{ toolName: "Bash", ruleContent: "x".repeat(2000) }];
+    await run(JSON.stringify({ ...bashRequest, permission_suggestions: [{ type: "addRules", rules, behavior: "allow", destination: "session" }] }));
+
+    expect(emitted().question.data.message).toBe("Claude Code wants to run a command. Not everything is shown.");
+  });
+
+  it("keeps argument labels unique, which Choux 0.3.0 cannot draw otherwise", async () => {
+    const { fields } = await askedFor("mcp__files__copy", { file_path: "/a", filePath: "/b" });
+
+    expect(fields).toEqual([["File path", "/a"], ["File path (2)", "/b"]]);
+  });
+
+  it.each([
+    [{ '"a"': "one", A: "two", a: "three" }, [['"a"', "one"], ["A", "two"], ["A (2)", "three"]]],
+    [{ '""': "one", "": "two" }, [['""', "one"], ['"" (2)', "two"]]],
+    [{ a: "one", "a (2)": "two", A: "three" }, [["A", "one"], ["A (2)", "two"], ["A (3)", "three"]]],
+  ])("shows every argument however alike their names are", async (input, expected) => {
+    expect((await askedFor("mcp__x__y", input)).fields).toEqual(expected);
+  });
+
+  it("keeps a description that is not text in a request without a layout of its own", async () => {
+    const { data } = await askedFor("Agent", { prompt: "go", description: { doc: "all" } });
+
+    expect(data.message).toContain('"doc": "all"');
+  });
+});
+
 describe("choux_permission_request.py origin", () => {
   beforeEach(fakePtys);
 
@@ -332,5 +425,13 @@ describe("choux_agent_state.py", () => {
       expect(data).not.toHaveProperty("tmuxServer");
       expect(data).not.toHaveProperty("pane");
     }
+  });
+
+  it.each([7, null, {}, ""])("sends only text where Choux 0.3.0 rejects a report for anything else, given %j", async (odd) => {
+    const data = await report({ ...bashRequest, session_id: odd, cwd: odd, tool_name: odd, tool_use_id: odd, tool_input: { command: odd }, message: odd }, TMUX_ENV);
+
+    expect(data).toMatchObject({ agent: "claude-code", event: "PermissionRequest", at: expect.any(Number), pane: "%3" });
+    const textFields = ["pane", "cwd", "tool", "detail", "message", "agentSessionId", "toolUseId"].filter((field) => field in data);
+    expect(textFields.filter((field) => typeof data[field] !== "string")).toEqual([]);
   });
 });
