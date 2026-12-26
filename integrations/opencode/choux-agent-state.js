@@ -128,11 +128,11 @@ function resumedEvent(asked) {
   return asked?.tool === "Task" ? "PostToolUse" : "PreToolUse";
 }
 
-export const ChouxAgentState = async ({ directory }) => {
+export const ChouxAgentState = async ({ directory, trackDelivery }) => {
   const asked = new Map();
 
   const report = (state) => {
-    void publish({
+    const delivery = publish({
       agent: "opencode",
       at: Date.now(),
       pid: process.pid,
@@ -141,6 +141,7 @@ export const ChouxAgentState = async ({ directory }) => {
       cwd: directory,
       ...state,
     }).catch(() => undefined);
+    trackDelivery?.(delivery);
   };
 
   const track = (permissionId, request) => {
@@ -178,6 +179,11 @@ export const ChouxAgentState = async ({ directory }) => {
     });
   };
 
+  const permissionAbandoned = ({ id, sessionID, callID }) => {
+    asked.delete(id);
+    report({ event: "PostToolUse", agentSessionId: sessionID, permissionId: identifier(id), toolUseId: callID });
+  };
+
   /** A run can end with a request never answered - drop what was tracked for it. */
   const sessionEnded = (sessionId, event) => {
     for (const [permissionId, request] of asked) {
@@ -191,6 +197,7 @@ export const ChouxAgentState = async ({ directory }) => {
       try {
         if (event.type === "permission.asked" || event.type === "permission.updated") permissionAsked(event.properties);
         else if (event.type === "permission.replied") permissionReplied(event.properties);
+        else if (event.type === "permission.abandoned") permissionAbandoned(event.properties);
         else if (event.type === "session.idle" || event.type === "session.error") sessionEnded(event.properties.sessionID, "Stop");
         else if (event.type === "session.deleted") sessionEnded(event.properties.sessionID ?? event.properties.info?.id, "SessionEnd");
       } catch {

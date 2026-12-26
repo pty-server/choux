@@ -376,15 +376,15 @@ that Choux still knows a subagent sent the event. Do the same in your own sender
 
 ### Which agent supplies which ID
 
-| | Claude Code | Codex | OpenCode 1.x |
-| --- | --- | --- | --- |
-| `agentSessionId` | `session_id` | `session_id` | `sessionID` |
-| `turnId` | `prompt_id`, absent until the first prompt | `turn_id`, absent on `SessionStart` and `SessionEnd` | Not supplied. The `messageID` on a permission is one assistant message, not a turn |
-| `subagentId` | `agent_id`, on every event fired inside a subagent. On `SubagentStop` only from 2.1.345, empty before | `agent_id`, on prompt, tool, permission and compaction events inside a spawned subagent, and on `SubagentStart` and `SubagentStop` | Not needed. A subagent has its own `sessionID` |
-| `toolUseId` on tool events | `tool_use_id` | `tool_use_id` | `callID` |
-| `toolUseId` on a permission request | Not in the documented payload. Passed on if a payload has it | Not supplied | `callID`, only when a tool call asked |
-| `permissionId` | Not supplied | Not supplied | `id` when asked, `requestID` or the older `permissionID` when answered |
-| `permissionDecision` | Not reported | Not reported | From the reply: `once` and `always` are `approved`, `reject` is `denied` |
+| | Claude Code | Codex | OpenCode 1.x | OpenCode 2.x |
+| --- | --- | --- | --- | --- |
+| `agentSessionId` | `session_id` | `session_id` | `sessionID` | `sessionID` |
+| `turnId` | `prompt_id`, absent until the first prompt | `turn_id`, absent on `SessionStart` and `SessionEnd` | Not supplied. The `messageID` on a permission is one assistant message, not a turn | Not supplied, for the same reason |
+| `subagentId` | `agent_id`, on every event fired inside a subagent. On `SubagentStop` only from 2.1.345, empty before | `agent_id`, on prompt, tool, permission and compaction events inside a spawned subagent, and on `SubagentStart` and `SubagentStop` | Not needed. A subagent has its own `sessionID` | Not needed, as in 1.x |
+| `toolUseId` on tool events | `tool_use_id` | `tool_use_id` | `callID` | `id` on `session.tool.*` |
+| `toolUseId` on a permission request | Not in the documented payload. Passed on if a payload has it | Not supplied | `callID`, only when a tool call asked | `source.id`, only when a tool call asked |
+| `permissionId` | Not supplied | Not supplied | `id` when asked, `requestID` or the older `permissionID` when answered | `id` when asked, `requestID` when answered |
+| `permissionDecision` | Not reported | Not reported | From the reply: `once` and `always` are `approved`, `reject` is `denied` | From `reply`, with the same values |
 
 The bundled integrations take `pane`, `tmuxServer` and `at` from their own
 environment and clock for all three agents.

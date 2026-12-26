@@ -7,8 +7,8 @@ back to its own normal permission prompt.
 
 Each agent also reports what it is doing as a `choux.agent.state` event, so Choux
 can show a live status next to the right session - and, in tmux, next to the right
-window. Claude Code's plugin carries both halves; for Codex and OpenCode the
-reporter is a second, optional install.
+window. Claude Code's plugin and OpenCode 2.x carry both halves; for Codex and
+OpenCode 1.x the reporter is a second, optional install.
 
 Questions and reports also carry the turn, subagent, permission, pane and tmux
 server they belong to, as far as each agent supplies them. See
@@ -221,24 +221,94 @@ a failed delivery.
 
 ## OpenCode
 
-Copy the global plugin and merge `opencode/opencode.json` into
-`~/.config/opencode/opencode.json`:
+OpenCode 1.x and 2.x load plugins in different ways, so the files go to different
+places. `opencode --version` shows which one you have. Checked with 1.19.6 and
+2.5.1. Both use the same two source files, so a request looks the same in Choux.
+
+### Install on OpenCode 1.x
 
 ```bash
 mkdir -p ~/.config/opencode/plugins
 cp integrations/opencode/choux-permission.js ~/.config/opencode/plugins/
+cp integrations/opencode/choux-agent-state.js ~/.config/opencode/plugins/
 ```
 
-The included `permission` entries make Bash and file edits ask for approval;
-without them OpenCode normally allows most actions without a prompt. Restart
-OpenCode after installing the plugin.
+`choux-permission.js` asks for approval in Choux. `choux-agent-state.js` shows
+OpenCode's activity in the session list, and withdraws a question that was
+answered in OpenCode. Restart OpenCode afterwards.
 
-A `bash` request is sent as a `command` block, so Choux shows the command in a
-monospace panel with the project directory. An `edit` request is sent as a
-`diff` block - OpenCode describes the change as a unified patch, which the
-plugin splits back into the two sides the dialog diffs. `read`, `webfetch`,
-`task` and `external_directory` are sent as a `fields` block. Every other
-permission keeps the plain text rendering.
+### Install on OpenCode 2.x
+
+All four files go into one directory:
+
+```bash
+mkdir -p ~/.config/opencode/plugins/choux
+cp integrations/opencode/{choux-agent-state,choux-permission,server,tui}.js ~/.config/opencode/plugins/choux/
+```
+
+Then restart the background service and OpenCode:
+
+```bash
+opencode service restart
+```
+
+`tui.js` does the work. It runs in the terminal that shows the session, so it knows
+the right pane and Ptys session. A 2.x server plugin does not: one background
+service is shared by every terminal and keeps the environment of the terminal that
+started it. `server.js` does nothing, but without it the service reports the
+directory as a failed plugin.
+
+### Ask for approval
+
+Merge `opencode/opencode.json` into `~/.config/opencode/opencode.json`. Its
+`permission` entries make Bash and file edits ask for approval; without them
+OpenCode normally allows most actions without a prompt. OpenCode 2.x reads this 1.x
+form too. If your configuration already uses the 2.x `permissions` list, add these
+rules there instead:
+
+```json
+{
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "ask" },
+    { "action": "edit", "resource": "*", "effect": "ask" }
+  ]
+}
+```
+
+### Upgrade
+
+From 1.x to 2.x: remove the two single files, which 2.x lists as failed plugins,
+and then follow the 2.x install above.
+
+```bash
+rm -f ~/.config/opencode/plugins/choux-permission.js ~/.config/opencode/plugins/choux-agent-state.js
+```
+
+If you still run 1.x as well, keep them. 1.x does not look into the `choux`
+directory, and in 2.x the two failed entries do no harm.
+
+To a newer version of this integration: copy all files for your OpenCode version
+again and restart. Always update them together. A permission plugin from before
+`permissionId` sends questions that a reply no longer matches: they stay up until
+the tool call finishes, or until the timeout when the request was denied.
+
+### What the question shows
+
+A `bash` or `shell` request is sent as a `command` block with the whole command and
+its working directory. If OpenCode names only the parts it checks, the question
+says so. An `edit` request is sent as one `diff` block per file, with badges for new
+and moved files. Deletions come first, each named under **Delete a file**. A patch
+that the plugin cannot split is shown as it is.
+Every other request is sent as a `fields` block with all arguments of the tool call.
+A request that comes from inside another call, such as a script, also shows that
+call.
+
+Long content is cut to fit the Ptys limit, and a badge says how many characters are
+missing. A change to many files is first cut per file, then files are left out,
+added and changed ones before deletions. The message counts both. Everything cut or
+left out is named under **Not shown**, up to a size, and the rest is counted there.
+If OpenCode names no command, or the arguments of a call do not fit, the plugin does
+not ask in Choux and OpenCode's own prompt decides.
 
 Beyond **Yes** and **No**, the dialog offers **Yes, don't ask again** whenever
 OpenCode says the request can be remembered - it answers `always`, which is
@@ -247,34 +317,39 @@ would have written itself. **Yes** grants a single approval only.
 
 A note left on **No** is passed back as the reason OpenCode is given.
 
+OpenCode's own prompt stays open next to the question and either one can answer.
+The plugin answers only after a clear choice in Choux. When Ptys or Choux is
+missing, the time runs out, or the reply is cancelled or malformed, it answers
+nothing and OpenCode's prompt keeps waiting. OpenCode applies its `deny` rules
+before it asks, so an answer from Choux cannot override them.
+
 ### Agent status
 
-To also show OpenCode's activity in Choux's session list, install the state
-reporter plugin as well:
-
-```bash
-cp integrations/opencode/choux-agent-state.js ~/.config/opencode/plugins/
-```
-
-It reports every prompt, tool call, permission request and idle turn, mapped
-onto the same event names the Claude Code reporter sends, so the session list
-and the tmux window list treat both agents alike. Like that reporter it posts
+The reporter sends every prompt, tool call, permission request and idle turn,
+mapped onto the same event names the Claude Code reporter sends, so the session
+list and the tmux window list treat both agents alike. Like that reporter it posts
 directly to the Ptys control socket - no `ptys` process per event - prefers the
 tmux-tracked endpoint, tags each event with `$TMUX_PANE`, and swallows its own
 failures so it cannot disturb the agent.
 
-OpenCode keeps its own approval open next to this one, and answering there does
-not stop the plugin waiting on ours. The question therefore carries
-`origin.agentSessionId` and OpenCode's own permission ID as `origin.permissionId`,
-and the state reporter sends both with each reply as `permissionDecision`, so a
-request answered in OpenCode withdraws its Choux dialog at once, and only that one.
-This also works for a request that no tool call made. Install both plugins to get
-that; the permission plugin alone still works, but a request answered in OpenCode
+The question carries `origin.agentSessionId` and OpenCode's own permission ID as
+`origin.permissionId`, and the reporter sends both with each reply as
+`permissionDecision`, so a request answered in OpenCode withdraws its Choux dialog
+at once, and only that one. This also works for a request that no tool call made. On
+1.x the permission plugin alone still works, but a request answered in OpenCode then
 leaves its Choux dialog up until the timeout.
 
-Update both plugins together. A permission plugin from before `permissionId`
-sends questions that a reply no longer matches: they stay up until the tool call
-finishes, or until the timeout when the request was denied.
+On 2.x:
+
+- A terminal reports the session it shows and that session's subagents. A request
+  from another session is sent once you open that session.
+- A session counts as working until its background subagents have finished too.
+- A request is sent about a quarter of a second after OpenCode asks, so that
+  automatic approval in OpenCode opens no question.
+- Two terminals that show the same session each open a question. Answering one
+  withdraws the other.
+- `opencode run`, `opencode mini`, the web and desktop apps and editors load no
+  terminal plugins, so they send nothing to Choux.
 
 ## Files
 
@@ -284,5 +359,6 @@ finishes, or until the timeout when the request was denied.
   wiring both scripts, and the `PermissionRequest` bridge and `choux.agent.state`
   reporter themselves under `scripts/`. Published through
   `.claude-plugin/marketplace.json` at the repository root.
-- `opencode/` — OpenCode `permission.asked` plugin and permission settings,
-  plus the optional `choux.agent.state` reporter plugin.
+- `opencode/` - the OpenCode permission plugin, the `choux.agent.state` reporter,
+  the `tui.js` and `server.js` entry points for OpenCode 2.x, permission settings,
+  and the tests covering all of them.
