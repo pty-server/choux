@@ -1,7 +1,7 @@
 import type { Session } from "@pty-server/protocol";
 import { describe, expect, it } from "vitest";
-import { agentLabelFor, detectAgent } from "./agentDetect";
-import { isTmuxSession } from "./tmuxDetect";
+import { agentLabelFor, detectAgent, reportedAgentLabel, reportedNamesOf } from "./agentDetect";
+import { isTmuxSession } from "../../registry/tmuxSession";
 
 function session(overrides: Partial<Session> = {}): Session {
   return {
@@ -80,5 +80,18 @@ describe("agentLabelFor", () => {
     expect(agentLabelFor(undefined)).toBeUndefined();
     expect(agentLabelFor("")).toBeUndefined();
     expect(agentLabelFor("bash")).toBeUndefined();
+  });
+});
+
+describe("reported agent names", () => {
+  it("labels a reported agent and keeps a name it does not know", () => {
+    expect(reportedAgentLabel("claude-code")).toBe("Claude Code");
+    expect(reportedAgentLabel("gemini")).toBe("gemini");
+    expect(reportedAgentLabel("constructor")).toBe("constructor");
+  });
+
+  it("lists the names an agent's hooks may report", () => {
+    expect(reportedNamesOf("claude")).toEqual(["claude-code", "claude"]);
+    expect(reportedNamesOf("codex")).toEqual(["codex"]);
   });
 });

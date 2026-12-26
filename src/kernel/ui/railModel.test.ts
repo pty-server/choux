@@ -36,6 +36,7 @@ function server(id: string, label: string, status: ServerStatus, workspaces: Wor
     sessions,
     terminalTitles: {},
     agentStates: {},
+    tmuxViews: {},
   };
 }
 

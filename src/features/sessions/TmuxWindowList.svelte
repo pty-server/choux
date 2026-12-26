@@ -1,13 +1,12 @@
 <script lang="ts">
+  import { onDestroy, untrack } from "svelte";
   import type { Session } from "@pty-server/protocol";
   import { useServerRegistry } from "../../registry/context";
-  import { agentStateKey } from "../../registry/agentStateKey";
-  import type { AgentState } from "../../registry/types";
+  import { reportTimesOf, type AgentPlacement } from "../../registry/agentPlacement";
   import AgentStatusBadge from "./AgentStatusBadge.svelte";
-  import { agentLabelFor } from "./agentDetect";
-  import { parseProcessRows, processListArgs, subtreeAgents } from "./processTree";
-  import { clientsFormat, panesFormat, parsePanes, parseTty, parseWindows, sessionNameForTty, windowDetail, windowsFormat, type TmuxPane, type TmuxWindow } from "./tmuxParse";
-  import { forgetTmuxSnapshot, loadTmuxWindowListing, readTmuxSnapshot, tmuxSnapshotKey, writeTmuxSnapshot } from "./tmuxWindows";
+  import { windowDetail, type TmuxWindow } from "./tmuxParse";
+  import { forgetTmuxSnapshot, loadTmuxListing, readTmuxSnapshot, relistWindows, tmuxSnapshotKey, writeTmuxSnapshot, type TmuxListingSnapshot } from "./tmuxWindows";
+  import { agentInWindow, agentOutsideWindows } from "./windowAgents";
 
   interface Props {
     session: Session;
@@ -20,148 +19,87 @@
   const serverRegistry = useServerRegistry();
   const REFRESH_MS = 15_000;
   const EXEC_TIMEOUT_MS = 3000;
+  const nothingReported: AgentPlacement = { agentStates: {}, tmuxViews: {} };
 
   const snapshotKey = tmuxSnapshotKey(serverId, session.id);
-  const restored = readTmuxSnapshot(snapshotKey);
 
-  let windows = $state<TmuxWindow[]>(restored?.windows ?? []);
-  let panes = $state<TmuxPane[]>(restored?.panes ?? []);
-  let paneAgents = $state<Record<string, string> | undefined>(restored?.paneAgents);
-  let tmuxSession: string | undefined = restored?.session;
+  let snapshot = $state.raw<TmuxListingSnapshot | undefined>(readTmuxSnapshot(snapshotKey));
+  let listingSettled = $state(readTmuxSnapshot(snapshotKey) !== undefined);
+  let latestRequest = 0;
+  let latestApplied = 0;
 
-  let agentStates = $derived(serverRegistry.get(serverId)?.agentStates ?? {});
-
-  function panesIn(windowId: string): TmuxPane[] {
-    return panes.filter((pane) => pane.windowId === windowId);
-  }
-
-  function agentStateIn(windowId: string): AgentState | undefined {
-    for (const pane of panesIn(windowId)) {
-      const state = agentStates[agentStateKey(session.id, pane.id)];
-      if (state !== undefined) return state;
-    }
-    return undefined;
-  }
-
-  function agentNameIn(windowId: string): string | undefined {
-    for (const pane of panesIn(windowId)) {
-      const label = paneAgents?.[pane.id] ?? agentLabelFor(pane.command);
-      if (label !== undefined) return label;
-    }
-    return undefined;
-  }
+  let placement = $derived<AgentPlacement>(serverRegistry.get(serverId) ?? nothingReported);
+  let sessionAgent = $derived(listingSettled ? agentOutsideWindows(session.id, snapshot, placement) : undefined);
 
   let execEnabled = $derived(
     serverRegistry.get(serverId)?.info?.capabilities?.includes("exec") === true,
   );
 
-  async function stdoutOrUndefined(cmd: string, args: string[]): Promise<string | undefined> {
-    const result = await serverRegistry.execSession(serverId, session.id, { cmd, args, timeoutMs: EXEC_TIMEOUT_MS });
-    return result.code === 0 ? result.stdout : undefined;
+  async function completeStdout(cmd: string, args: readonly string[]): Promise<string | undefined> {
+    const result = await serverRegistry.execSession(serverId, session.id, { cmd, args: [...args], timeoutMs: EXEC_TIMEOUT_MS });
+    return result.code === 0 && !result.truncated && !result.timedOut ? result.stdout : undefined;
   }
 
-  async function resolveTmuxSession(): Promise<string | undefined> {
-    const tty = parseTty(await stdoutOrUndefined("ps", ["-o", "tty=", "-p", String(session.pid)]) ?? "");
-    if (tty === undefined) return undefined;
-    const clients = await stdoutOrUndefined("tmux", ["list-clients", "-F", clientsFormat]);
-    return clients === undefined ? undefined : sessionNameForTty(clients, tty);
+  function show(next: TmuxListingSnapshot | undefined): void {
+    snapshot = next;
+    listingSettled = true;
+    if (next === undefined) forgetTmuxSnapshot(snapshotKey);
+    else writeTmuxSnapshot(snapshotKey, next);
   }
 
-  async function listWindows(tmuxSession: string): Promise<TmuxWindow[] | undefined> {
-    const listed = await stdoutOrUndefined("tmux", ["list-windows", "-t", tmuxSession, "-F", windowsFormat]);
-    return listed === undefined ? undefined : parseWindows(listed);
+  async function refresh(): Promise<void> {
+    const request = ++latestRequest;
+    const loaded = await loadTmuxListing(completeStdout, session, untrack(() => reportTimesOf(placement))).catch(() => undefined);
+    if (request <= latestApplied) return;
+    latestApplied = request;
+    serverRegistry.reconcileAgentPanes(serverId, loaded?.reconcilable);
+    show(loaded?.snapshot);
   }
 
-  async function loadWindows(): Promise<TmuxWindow[]> {
-    const listing = await loadTmuxWindowListing(resolveTmuxSession, listWindows);
-    tmuxSession = listing.session;
-    return listing.windows;
-  }
-
-  async function loadPaneAgents(listing: TmuxPane[]): Promise<Record<string, string> | undefined> {
-    const listed = await stdoutOrUndefined("ps", [...processListArgs]);
-    if (listed === undefined) return undefined;
-    const byPid = subtreeAgents(parseProcessRows(listed), listing.map((pane) => pane.pid));
-    const byPane: Record<string, string> = {};
-    for (const pane of listing) {
-      const label = byPid[pane.pid];
-      if (label !== undefined) byPane[pane.id] = label;
-    }
-    return byPane;
-  }
-
-  async function loadPanes(): Promise<TmuxPane[]> {
-    const listed = await stdoutOrUndefined("tmux", ["list-panes", "-a", "-F", panesFormat]);
-    if (listed === undefined) {
-      serverRegistry.reconcileAgentPanes(serverId, undefined);
-      return panes;
-    }
-    const parsed = parsePanes(listed);
-    const agents = await loadPaneAgents(parsed);
-    paneAgents = agents;
-    serverRegistry.reconcileAgentPanes(
-      serverId,
-      agents === undefined ? parsed.map((pane) => pane.id) : Object.keys(agents),
-    );
-    return parsed;
+  function abandonRequests(): void {
+    latestApplied = latestRequest;
   }
 
   async function selectWindow(window: TmuxWindow): Promise<void> {
     onFocusSession();
-    if (!execEnabled || tmuxSession === undefined) return;
-    if (await stdoutOrUndefined("tmux", ["select-window", "-t", window.id]) === undefined) return;
-    const listed = await listWindows(tmuxSession);
-    if (listed === undefined) return;
-    windows = listed;
-    writeTmuxSnapshot(snapshotKey, { session: tmuxSession, windows: listed, panes, paneAgents });
+    if (!execEnabled) return;
+    if (await completeStdout("tmux", ["select-window", "-t", window.id]) === undefined) return;
+    const request = ++latestRequest;
+    const relisted = await relistWindows(completeStdout, () => snapshot);
+    if (relisted === undefined || request <= latestApplied) return;
+    latestApplied = request;
+    show(relisted);
   }
 
   $effect(() => {
     if (!execEnabled) {
-      windows = [];
-      panes = [];
-      paneAgents = undefined;
-      forgetTmuxSnapshot(snapshotKey);
+      abandonRequests();
+      show(undefined);
       return;
     }
-    let cancelled = false;
-    const refresh = async (): Promise<void> => {
-      try {
-        const next = await loadWindows();
-        const nextPanes = await loadPanes();
-        if (cancelled) return;
-        windows = next;
-        panes = nextPanes;
-        writeTmuxSnapshot(snapshotKey, { session: tmuxSession, windows: next, panes: nextPanes, paneAgents });
-      } catch {
-        if (!cancelled) {
-          windows = [];
-          panes = [];
-          paneAgents = undefined;
-          forgetTmuxSnapshot(snapshotKey);
-        }
-      }
-    };
     void refresh();
     const timer = setInterval(() => void refresh(), REFRESH_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
+    return () => clearInterval(timer);
   });
+
+  onDestroy(abandonRequests);
 </script>
 
-{#if windows.length > 0}
+{#if sessionAgent}
+  <div class="session-agent">
+    <AgentStatusBadge agent={sessionAgent.agent} state={sessionAgent.state} />
+  </div>
+{/if}
+{#if snapshot && snapshot.windows.length > 0}
   <ul class="windows">
-    {#each windows as window (window.id)}
+    {#each snapshot.windows as window (window.id)}
       {@const detail = windowDetail(window)}
-      {@const state = agentStateIn(window.id)}
-      {@const agent = agentNameIn(window.id) ?? state?.agent}
+      {@const shown = agentInWindow(window.id, snapshot, placement)}
       <li class:active={window.active}>
         <button type="button" class="window" onclick={() => void selectWindow(window)}>
           <span class="heading">
             <span class="label">{window.index}: {window.name}</span>
-            <AgentStatusBadge {agent} {state} />
+            <AgentStatusBadge agent={shown?.agent} state={shown?.state} />
           </span>
           {#if detail}
             <span class="detail" title={detail}>{detail}</span>
@@ -173,6 +111,10 @@
 {/if}
 
 <style>
+  .session-agent {
+    padding: 0 var(--sp-2) var(--sp-2) var(--sp-2);
+  }
+
   .windows {
     display: flex;
     flex-direction: column;

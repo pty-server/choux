@@ -92,6 +92,7 @@ export interface ServerConn {
   /** Latest terminal titles received from this server's global event stream. */
   readonly terminalTitles: Readonly<Record<string, string>>;
   readonly agentStates: Readonly<Record<string, AgentState>>;
+  readonly tmuxViews: Readonly<Record<string, TmuxView>>;
 }
 
 export type AgentActivity = "idle" | "busy" | "tool" | "waiting" | "compacting";
@@ -110,6 +111,23 @@ export interface AgentState {
   readonly updatedAt: number;
   /** Set by the poll sweep once an active-looking state has gone too long without an event. */
   readonly stale?: boolean;
+}
+
+export interface TmuxView {
+  readonly tmuxServer: string;
+  readonly panes: readonly string[];
+  readonly agents: Readonly<Record<string, readonly string[]>>;
+}
+
+export type ReportTimes = Readonly<Record<string, number>>;
+
+export interface TmuxPaneListing {
+  readonly sessionId: string;
+  readonly tmuxServer: string;
+  readonly panes: readonly string[];
+  readonly attachedPanes?: readonly string[];
+  readonly reportTimes?: ReportTimes;
+  readonly agents?: Readonly<Record<string, readonly string[]>>;
 }
 
 export type DecisionStatus = "pending" | "sending" | "sent" | "uncertain" | "confirmed";
@@ -225,8 +243,7 @@ export interface ServerRegistry {
   refresh(id: string): void;
   /** Rejects when the server advertises no `exec` capability, so callers must treat failure as "no data", not as an outage. */
   execSession(serverId: string, sessionId: string, body: ExecSessionRequest): Promise<ExecSessionResponse>;
-  /** Drops pane-keyed agent state for panes that are gone or no longer run an agent process. `undefined` is a no-op so a failed `tmux`/`ps` call never wipes state. */
-  reconcileAgentPanes(serverId: string, panes: readonly string[] | undefined): void;
+  reconcileAgentPanes(serverId: string, listing: TmuxPaneListing | undefined): void;
   /** Sends the correlated reply and removes the question when it was accepted locally. */
   answerQuestion(id: string, response: QuestionResponse): Promise<QuestionResponseResult>;
   dismissUncertainQuestion(id: string): void;

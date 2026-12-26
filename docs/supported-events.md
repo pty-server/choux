@@ -228,8 +228,8 @@ Ptys returns `409` if no event subscriber is connected or the session ends, and 
 ## `choux.agent.state`
 
 Use `choux.agent.state` to report what an agent in the session is doing. Choux
-shows it next to the session in the sidebar, and next to the individual tmux
-window when the event carries a pane.
+shows it next to the session in the sidebar, or next to the individual tmux
+window when the event carries a pane that Choux can find.
 
 Unlike `choux.question`, this is a plain notification - send it **without**
 `--request`. Ptys accepts it whether or not a client is listening, so a
@@ -262,6 +262,15 @@ client covers every window in that client, so without a pane Choux can only
 attribute the state to the whole session. Pass it whenever the reporter knows
 it, together with `tmuxServer`: two tmux servers can both have a pane `%3`.
 
+A pane with its `tmuxServer` is one agent, whichever Ptys session the event came
+through. Without `tmuxServer`, Choux shows the state next to a window only when
+the session is known to use a single tmux server, no other session could own the
+same pane ID, and the pane runs the agent that `agent` names. A state that no
+window of the session can show, also because its pane is in another tmux session,
+is shown next to the Ptys session it came through. A window with several agents shows the one that
+needs the user most: waiting first, then working, then idle, and any of them that
+stopped reporting after the rest.
+
 `turnId`, `permissionId`, `tmuxServer`, `subagentId` and `permissionDecision` are
 described under [Identity fields](#identity-fields) and
 [Reporting a permission reply](#reporting-a-permission-reply). Choux drops a
@@ -291,9 +300,11 @@ Keep `detail` short - it is a one-line hint, not a payload. Do not send file
 contents or diffs.
 
 State that stops being refreshed expires after ten minutes. Choux also drops
-state for a pane once tmux no longer lists it, and for a session once that
-session exits, so an agent that is killed without reporting `SessionEnd` still
-disappears.
+state for a pane once the tmux server named by `tmuxServer` no longer lists it or
+it no longer runs an agent Choux recognizes. Without `tmuxServer` that happens only
+after Choux has seen the agent running in that pane. When a session exits, its
+state goes too, except for a pane that another live session is known to show. An
+agent that is killed without reporting `SessionEnd` therefore still disappears.
 
 `ptys` supplies `sessionId`; sending your own is an error.
 

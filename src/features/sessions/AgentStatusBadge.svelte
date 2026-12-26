@@ -18,7 +18,7 @@
 </script>
 
 {#if agent || activity}
-  <span class="agent" class:stale title={state ? activityTitle(state) : label}>
+  <span class="agent" class:stale title={state ? activityTitle(state) : activity && label}>
     {#if agent}
       <span class="badge">{agent}</span>
     {/if}

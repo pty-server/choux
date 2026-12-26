@@ -1,5 +1,5 @@
 import type { Session } from "@pty-server/protocol";
-import { basename } from "../../registry/basename";
+import { basename } from "./basename";
 
 export function isTmuxSession(session: Session): boolean {
   if (session.exited !== undefined) return false;

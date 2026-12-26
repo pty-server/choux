@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parsePanes, parseTty, parseWindows, sessionNameForTty, windowDetail, type TmuxWindow } from "./tmuxParse";
+import { parsePanes, parseServerListing, parseTty, parseWindows, windowDetail, type TmuxWindow } from "./tmuxParse";
 
 function window(overrides: Partial<TmuxWindow> = {}): TmuxWindow {
   return { id: "@1", index: "0", name: "editor", active: false, command: "nvim", paneTitle: "", ...overrides };
@@ -23,27 +23,27 @@ describe("parseTty", () => {
   });
 });
 
-describe("sessionNameForTty", () => {
-  const clients = "/dev/pts/3\tother\n/dev/pts/5\tscratch\n";
+describe("parseServerListing", () => {
+  const listed = "server\t/tmp/a,7\nclient\t/dev/pts/3\t$1\nclient\t\t$1\nclient\t/dev/pts/5\t$12\nwindow\t$1\t@1\t0\tone\t1\tzsh\t\nwindow\t$12\t@2\t0\ttwo\t1\tzsh\t\npane\t%1\t@1\tzsh\t101\n";
 
   it("matches a client across the /dev prefix mismatch", () => {
-    expect(sessionNameForTty(clients, "pts/5")).toBe("scratch");
+    expect(parseServerListing(listed).windowsOnTty("pts/5")).toMatchObject([{ id: "@2", name: "two" }]);
+    expect(parseServerListing(listed).windowsOnTty("/dev/pts/3")).toMatchObject([{ id: "@1", name: "one" }]);
   });
 
-  it("matches when both sides carry the prefix", () => {
-    expect(sessionNameForTty(clients, "/dev/pts/3")).toBe("other");
+  it("knows no windows for a tty that no client holds", () => {
+    expect(parseServerListing(listed).windowsOnTty("pts/9")).toBeUndefined();
+    expect(parseServerListing("").windowsOnTty("pts/5")).toBeUndefined();
   });
 
-  it("returns undefined when no client holds that tty", () => {
-    expect(sessionNameForTty(clients, "pts/9")).toBeUndefined();
+  it("keeps an unusual socket path whole", () => {
+    const path = "/tmp/a,1 \"ż\"\tpane\t%1,7";
+    expect(parseServerListing(listed.replace("/tmp/a,7", path)).tmuxServer).toBe(path);
   });
 
-  it("returns undefined for empty output", () => {
-    expect(sessionNameForTty("", "pts/5")).toBeUndefined();
-  });
-
-  it("ignores lines without a session name", () => {
-    expect(sessionNameForTty("/dev/pts/5\n", "pts/5")).toBeUndefined();
+  it("knows no server without a socket path and pid", () => {
+    expect(parseServerListing(listed.replace("/tmp/a,7", ",7")).tmuxServer).toBeUndefined();
+    expect(parseServerListing(listed.replace("/tmp/a,7", "/tmp/a,")).tmuxServer).toBeUndefined();
   });
 });
 

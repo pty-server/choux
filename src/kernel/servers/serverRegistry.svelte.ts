@@ -17,14 +17,16 @@ import {
   serverUsesToken,
 } from "../storage/serverConfigStore";
 import { tokenStore } from "../storage/tokenStore";
-import { agentStateKey, agentStatePane } from "../../registry/agentStateKey";
 import { incompatibleServerMessage } from "../../registry/protocolSupport";
+import { isTmuxSession } from "../../registry/tmuxSession";
 import { connectionIdentity, sameTransport, serverAddressProblem, type ServerTransport } from "../../registry/serverTransport";
 import { createPendingDecisions, decisionId } from "./pendingDecisions.svelte";
 import { questionOrigin } from "./questionOrigin";
 import { createSettledRequests, withdrawsQuestion } from "./questionSettlement";
-import { parseAgentStateData, reduceAgentState, sweepAgentStates } from "./agentState";
+import { applyAgentReport, forgetPanesOutsideTmux, reconcileWithListing, releaseExitedSession } from "./agentPanes";
+import { parseAgentStateData, sweepAgentStates } from "./agentState";
 import type {
+  AgentState,
   QuestionBlock,
   QuestionOption,
   ServerConn,
@@ -249,6 +251,7 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
       sessions: [],
       terminalTitles: {},
       agentStates: {},
+      tmuxViews: {},
     });
     conns.set(config.id, conn);
 
@@ -267,12 +270,20 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
       return session?.name || (session ? [session.cmd, ...session.args].join(" ") : sessionId);
     };
 
-    const waitingPane = (sessionId: string): string | undefined => {
-      for (const [key, state] of Object.entries(conn.agentStates)) {
-        if (state.sessionId === sessionId && state.activity === "waiting" && state.stale !== true) return agentStatePane(key);
-      }
-      return undefined;
+    const stillShowsTmux = (sessionId: string): boolean => (
+      conn.sessions.some((session) => session.id === sessionId && isTmuxSession(session))
+    );
+
+    const isOnAnotherTmuxServer = ({ sessionId, tmuxServer }: AgentState): boolean => {
+      const viewed = conn.tmuxViews[sessionId]?.tmuxServer;
+      return viewed !== undefined && tmuxServer !== undefined && viewed !== tmuxServer;
     };
+
+    const waitingPane = (sessionId: string): string | undefined => (
+      Object.values(conn.agentStates).find((state) => (
+        state.sessionId === sessionId && state.activity === "waiting" && state.stale !== true && !isOnAnotherTmuxServer(state)
+      ))?.pane
+    );
 
     const notifyAttention = (sessionId: string, pane: string | undefined): void => {
       deps.onAttention?.({ serverId: config.id, sessionId, ...(pane === undefined ? {} : { pane }) });
@@ -285,17 +296,12 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
       const ttl = frame.ttl;
       const agentReport = event.type === "choux.agent.state" && requestId === undefined ? parseAgentStateData(event.data) : undefined;
       if (agentReport !== undefined) {
-        const key = agentStateKey(event.sessionId, agentReport.pane);
-        const previous = conn.agentStates[key];
-        const next = reduceAgentState(previous, event.sessionId, agentReport);
+        const { previous, next, agentStates } = applyAgentReport(conn, event.sessionId, agentReport);
         const report = { serverId: config.id, sessionId: event.sessionId, data: agentReport };
         settledRequests.remember(report);
         decisions.withdraw((question) => withdrawsQuestion(report, question));
         if (next === previous) return;
-        const states = { ...conn.agentStates };
-        if (next === undefined) delete states[key];
-        else states[key] = next;
-        conn.agentStates = states;
+        conn.agentStates = agentStates;
         if (next?.activity === "waiting" && previous?.activity !== "waiting") {
           notifyAttention(event.sessionId, next.pane);
         }
@@ -367,8 +373,7 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
         const exited = event.data;
         decisions.dropSession(config.id, event.sessionId);
         settledRequests.dropSession(config.id, event.sessionId);
-        const remaining = Object.entries(conn.agentStates).filter(([, state]) => state.sessionId !== event.sessionId);
-        if (remaining.length !== Object.keys(conn.agentStates).length) conn.agentStates = Object.fromEntries(remaining);
+        Object.assign(conn, releaseExitedSession(conn, event.sessionId, stillShowsTmux));
         const session = conn.sessions.find((candidate) => candidate.id === event.sessionId);
         if (!session || session.exited?.at === exited.at) return;
         sessionEventRevision += 1;
@@ -442,6 +447,7 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
         // event-applied name until the next poll rather than restoring a
         // stale response for several seconds.
         if (sessionEventRevision === eventRevisionAtStart) conn.sessions = sessions;
+        conn.tmuxViews = forgetPanesOutsideTmux(conn, stillShowsTmux);
         conn.workspaces = workspaces;
         conn.info = info;
         conn.status = protocolMismatch(PROTOCOL_VERSION, info.protocol) ? "version-mismatch" : "online";
@@ -627,14 +633,10 @@ export function createServerRegistry(deps: ServerRegistryDeps = {}): ServerRegis
     refresh(id) {
       controllers.get(id)?.refresh();
     },
-    reconcileAgentPanes(serverId, panes) {
+    reconcileAgentPanes(serverId, listing) {
       const conn = conns.get(serverId) as MutableServerConn | undefined;
-      if (conn === undefined || panes === undefined) return;
-      const kept = Object.entries(conn.agentStates).filter(([key]) => {
-        const pane = agentStatePane(key);
-        return pane === undefined || panes.includes(pane);
-      });
-      if (kept.length !== Object.keys(conn.agentStates).length) conn.agentStates = Object.fromEntries(kept);
+      if (conn === undefined || listing === undefined) return;
+      Object.assign(conn, reconcileWithListing(conn, listing));
     },
     execSession(serverId, sessionId, body) {
       const controller = controllers.get(serverId);

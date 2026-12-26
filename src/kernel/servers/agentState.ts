@@ -55,6 +55,7 @@ export function parseAgentStateData(value: unknown): AgentStateData | undefined 
   if (!isAgentStateData(value)) return undefined;
   return {
     ...value,
+    pane: value.pane || undefined,
     ...sourceIdentity(value),
     permissionDecision: permissionDecision((value as { permissionDecision?: unknown }).permissionDecision),
   };

@@ -2,7 +2,7 @@ import type { SessionViewItem } from "../../registry/types";
 import AgentBadge from "./AgentBadge.svelte";
 import TmuxWindowList from "./TmuxWindowList.svelte";
 import { detectAgent } from "./agentDetect";
-import { isTmuxSession } from "./tmuxDetect";
+import { isTmuxSession } from "../../registry/tmuxSession";
 
 export const sessionViews: SessionViewItem[] = [
   {

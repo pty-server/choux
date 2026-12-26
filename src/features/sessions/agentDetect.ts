@@ -24,6 +24,15 @@ export function reportedAgentId(agent: string | undefined): AgentId | undefined 
   return agent === undefined ? undefined : reportedAgentIds[agent];
 }
 
+export function reportedNamesOf(id: AgentId): string[] {
+  return Object.keys(reportedAgentIds).filter((name) => reportedAgentIds[name] === id);
+}
+
+export function reportedAgentLabel(agent: string): string {
+  const id = reportedAgentId(agent);
+  return id === undefined ? agent : agentLabels[id] ?? agent;
+}
+
 export function agentIdFor(command: string | undefined): AgentId | undefined {
   if (command === undefined || command.length === 0) return undefined;
   const id = basename(command);

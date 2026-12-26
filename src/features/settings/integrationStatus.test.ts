@@ -1,7 +1,7 @@
 import type { Session } from "@pty-server/protocol";
 import { describe, expect, it } from "vitest";
 import type { AgentState } from "../../registry/types";
-import { agentStateKey } from "../../registry/agentStateKey";
+import { sessionStateKey, tmuxPaneKey } from "../../registry/agentStateKey";
 import { integrationRows, integrationStatusLabel } from "./integrationStatus";
 
 function session(overrides: Partial<Session> = {}): Session {
@@ -50,7 +50,7 @@ describe("integrationRows", () => {
 
   it("reports the integration working once state arrives", () => {
     const row = rowFor(
-      [{ sessions: [session({ process: "claude" })], agentStates: { [agentStateKey("s1", undefined)]: state("s1") } }],
+      [{ sessions: [session({ process: "claude" })], agentStates: { [sessionStateKey("s1")]: state("s1") } }],
       "claude",
     );
     expect(row.status).toBe("reporting");
@@ -60,7 +60,7 @@ describe("integrationRows", () => {
   it("counts a partially installed fleet as reporting but not complete", () => {
     const row = rowFor(
       [
-        { sessions: [session({ id: "a", process: "claude" })], agentStates: { [agentStateKey("a", undefined)]: state("a") } },
+        { sessions: [session({ id: "a", process: "claude" })], agentStates: { [sessionStateKey("a")]: state("a") } },
         { sessions: [session({ id: "b", process: "claude" })], agentStates: {} },
       ],
       "claude",
@@ -72,7 +72,7 @@ describe("integrationRows", () => {
 
   it("counts a tmux session the process list hides but the reporter names", () => {
     const row = rowFor(
-      [{ sessions: [session({ process: "tmux" })], agentStates: { [agentStateKey("s1", "%0")]: state("s1") } }],
+      [{ sessions: [session({ process: "tmux" })], agentStates: { [tmuxPaneKey("/tmp/a,1", "%0")]: state("s1") } }],
       "claude",
     );
     expect(row.sessions).toBe(1);
@@ -82,7 +82,7 @@ describe("integrationRows", () => {
 
   it("counts one session once when both the process and the reporter name it", () => {
     const row = rowFor(
-      [{ sessions: [session({ process: "claude" })], agentStates: { [agentStateKey("s1", undefined)]: state("s1") } }],
+      [{ sessions: [session({ process: "claude" })], agentStates: { [sessionStateKey("s1")]: state("s1") } }],
       "claude",
     );
     expect(row.sessions).toBe(1);
@@ -90,7 +90,7 @@ describe("integrationRows", () => {
   });
 
   it("ignores state from an agent it has no row for", () => {
-    const rows = integrationRows([{ sessions: [], agentStates: { "session:s1": state("s1", { agent: "gemini" }) } }]);
+    const rows = integrationRows([{ sessions: [], agentStates: { [sessionStateKey("s1")]: state("s1", { agent: "gemini" }) } }]);
     expect(rows.every((row) => row.status === "absent")).toBe(true);
   });
 

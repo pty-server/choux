@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Session } from "@pty-server/protocol";
   import { useServerRegistry } from "../../registry/context";
-  import { agentStateKey } from "../../registry/agentStateKey";
+  import { sessionStateKey } from "../../registry/agentStateKey";
   import AgentStatusBadge from "./AgentStatusBadge.svelte";
   import IntegrationHint from "./IntegrationHint.svelte";
   import { detectAgent, detectAgentId } from "./agentDetect";
@@ -26,7 +26,7 @@
 
   const serverRegistry = useServerRegistry();
 
-  let state = $derived(serverRegistry.get(serverId)?.agentStates[agentStateKey(session.id, undefined)]);
+  let state = $derived(serverRegistry.get(serverId)?.agentStates[sessionStateKey(session.id)]);
   let agent = $derived(detectAgent(session) ?? state?.agent);
   let awaitingApproval = $derived(
     serverRegistry.pendingQuestions.some(

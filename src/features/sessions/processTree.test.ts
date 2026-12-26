@@ -30,11 +30,17 @@ describe("subtreeAgents", () => {
   const rows = parseProcessRows(listing);
 
   it("finds an agent running below the pane's shell", () => {
-    expect(subtreeAgents(rows, ["1000"])).toEqual({ "1000": "Claude Code" });
+    expect(subtreeAgents(rows, ["1000"])).toEqual({ "1000": ["claude"] });
   });
 
   it("finds an agent that is the pane process itself", () => {
-    expect(subtreeAgents(rows, ["3000"])).toEqual({ "3000": "OpenCode" });
+    expect(subtreeAgents(rows, ["3000"])).toEqual({ "3000": ["opencode"] });
+  });
+
+  it("lists every agent in the tree, the closest to the root first", () => {
+    const nested = parseProcessRows("10 1 zsh\n12 11 codex\n11 10 claude\n13 12 codex\n");
+
+    expect(subtreeAgents(nested, ["10"])).toEqual({ "10": ["claude", "codex"] });
   });
 
   it("reports nothing for a pane whose tree holds no agent", () => {

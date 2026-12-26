@@ -15,6 +15,7 @@ function server(status: ServerStatus, protocolMinor: number | undefined): Server
     sessions: [],
     terminalTitles: {},
     agentStates: {},
+    tmuxViews: {},
   };
 }
 

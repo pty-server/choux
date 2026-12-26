@@ -20,7 +20,7 @@
   import { getWorkspaceColors, saveWorkspaceColors, withWorkspaceColor, workspaceColorScope, type WorkspaceColors } from "../storage/workspaceColorStore";
   import type { SessionDropPosition } from "../../registry/types";
   import type { WslServerTools } from "../../registry/wsl";
-  import { agentStateKey } from "../../registry/agentStateKey";
+  import { sessionStateKey } from "../../registry/agentStateKey";
   import ShellTopBar from "./ShellTopBar.svelte";
   import ShellRail from "./ShellRail.svelte";
   import ShellSidebar from "./ShellSidebar.svelte";
@@ -250,7 +250,7 @@
   {@const view = registry.resolveSessionView({
     session,
     terminalTitle: terminalTitles[session.id],
-    agentState: selectedServerId ? serverRegistry.get(selectedServerId)?.agentStates[agentStateKey(session.id, undefined)] : undefined,
+    agentState: selectedServerId ? serverRegistry.get(selectedServerId)?.agentStates[sessionStateKey(session.id)] : undefined,
   })}
   {#if view && selectedServerId}
     <view.component

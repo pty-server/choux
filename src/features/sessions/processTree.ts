@@ -1,4 +1,4 @@
-import { agentLabelFor } from "./agentDetect";
+import { agentIdFor, type AgentId } from "./agentDetect";
 
 export interface ProcessRow {
   pid: string;
@@ -19,31 +19,32 @@ export function parseProcessRows(stdout: string): ProcessRow[] {
   return rows;
 }
 
-function agentUnder(
+function agentsUnder(
   rootPid: string,
   children: ReadonlyMap<string, string[]>,
   commands: ReadonlyMap<string, string>,
-): string | undefined {
+): AgentId[] {
+  const found = new Set<AgentId>();
   const visited = new Set<string>([rootPid]);
   const queue = [rootPid];
   for (let index = 0; index < queue.length; index += 1) {
     const pid = queue[index];
-    const label = agentLabelFor(commands.get(pid));
-    if (label !== undefined) return label;
+    const agent = agentIdFor(commands.get(pid));
+    if (agent !== undefined) found.add(agent);
     for (const child of children.get(pid) ?? []) {
       if (visited.has(child)) continue;
       visited.add(child);
       queue.push(child);
     }
   }
-  return undefined;
+  return [...found];
 }
 
-/** Agent label per root pid, for every root whose process tree still holds an agent process. */
+/** Agents per root pid, the closest to the root first, for every root whose process tree still holds an agent process. */
 export function subtreeAgents(
   rows: readonly ProcessRow[],
   rootPids: readonly string[],
-): Record<string, string> {
+): Record<string, AgentId[]> {
   const children = new Map<string, string[]>();
   const commands = new Map<string, string>();
   for (const row of rows) {
@@ -52,11 +53,11 @@ export function subtreeAgents(
     if (siblings === undefined) children.set(row.ppid, [row.pid]);
     else siblings.push(row.pid);
   }
-  const found: Record<string, string> = {};
+  const found: Record<string, AgentId[]> = {};
   for (const rootPid of rootPids) {
     if (rootPid.length === 0 || found[rootPid] !== undefined) continue;
-    const label = agentUnder(rootPid, children, commands);
-    if (label !== undefined) found[rootPid] = label;
+    const agents = agentsUnder(rootPid, children, commands);
+    if (agents.length > 0) found[rootPid] = agents;
   }
   return found;
 }

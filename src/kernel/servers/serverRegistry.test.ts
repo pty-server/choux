@@ -3,6 +3,7 @@ import { PROTOCOL_VERSION } from "@pty-server/protocol";
 import { ApiError, createApiClient } from "../transport/api";
 import { resetDbMemo } from "../storage/db";
 import { AGENT_WAITING_STALE_MS } from "./agentState";
+import { sessionStateKey, unidentifiedPaneKey } from "../../registry/agentStateKey";
 import { createServerRegistry } from "./serverRegistry.svelte";
 import { addServer, putServer, tokenStore } from "../storage/serverConfigStore";
 import { resetIndexedDB } from "../storage/setup";
@@ -1150,9 +1151,9 @@ describe("server registry agent state", () => {
     socket.onmessage?.({ data: stateEvent({ agent: "codex", event: "Stop", at: 12 }) });
 
     const states = registry.get(conn.config.id)?.agentStates ?? {};
-    expect(states["pane:%3"]).toMatchObject({ activity: "busy", agent: "claude-code" });
-    expect(states["pane:%4"]).toMatchObject({ activity: "tool", tool: "Bash", detail: "npm test" });
-    expect(states["session:session-1"]).toMatchObject({ activity: "idle", agent: "codex" });
+    expect(states[unidentifiedPaneKey("session-1", "%3")]).toMatchObject({ activity: "busy", agent: "claude-code" });
+    expect(states[unidentifiedPaneKey("session-1", "%4")]).toMatchObject({ activity: "tool", tool: "Bash", detail: "npm test" });
+    expect(states[sessionStateKey("session-1")]).toMatchObject({ activity: "idle", agent: "codex" });
   });
 
   it("ignores a malformed payload and a request-shaped frame", async () => {
@@ -1177,7 +1178,7 @@ describe("server registry agent state", () => {
     const socket = await connectedSocket(sockets);
 
     socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "Stop", at: 10, pane: "%3" }) });
-    expect(Object.keys(registry.get(conn.config.id)?.agentStates ?? {})).toEqual(["pane:%3"]);
+    expect(Object.keys(registry.get(conn.config.id)?.agentStates ?? {})).toEqual([unidentifiedPaneKey("session-1", "%3")]);
 
     socket.onmessage?.({ data: JSON.stringify({
       t: "event",
@@ -1187,23 +1188,152 @@ describe("server registry agent state", () => {
     expect(registry.get(conn.config.id)?.agentStates).toEqual({});
   });
 
-  it("reconciles away panes that no longer exist and keeps session-keyed state", async () => {
+  const SERVER_A = "/tmp/tmux-1000/default,100";
+  const SERVER_B = "/tmp/tmux-1000/work,200";
+  const twoSessions = { createClient: () => clientWith({ sessions: ["session-1", "session-2"].map((id) => ({ id, cmd: "zsh", args: [], process: "tmux" })) }) };
+
+  function exited(sessionId: string): string {
+    return JSON.stringify({ t: "event", event: { sessionId, type: "session.exited", data: { code: 0, at: 1 } } });
+  }
+
+  function shownStates(registry: ReturnType<typeof createServerRegistry>, serverId: string) {
+    return Object.values(registry.get(serverId)?.agentStates ?? {})
+      .map(({ sessionId, tmuxServer, pane, activity }) => [sessionId, tmuxServer, pane, activity]);
+  }
+
+  it("reconciles away the listed server's missing panes and keeps every other state", async () => {
     const { registry, sockets } = agentRegistry();
     const conn = await registry.addServer({ url: "http://one.test", token: "one" });
     const socket = await connectedSocket(sockets);
 
-    socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "Stop", at: 10, pane: "%3" }) });
-    socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "Stop", at: 10, pane: "%9" }) });
+    for (const [tmuxServer, pane] of [[SERVER_A, "%3"], [SERVER_A, "%9"], [SERVER_B, "%9"]]) {
+      socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "Stop", at: 10, pane, tmuxServer }) });
+    }
     socket.onmessage?.({ data: stateEvent({ agent: "codex", event: "Stop", at: 10 }) });
 
     registry.reconcileAgentPanes(conn.config.id, undefined);
-    expect(Object.keys(registry.get(conn.config.id)?.agentStates ?? {})).toHaveLength(3);
+    expect(shownStates(registry, conn.config.id)).toHaveLength(4);
 
-    registry.reconcileAgentPanes(conn.config.id, ["%3"]);
-    expect(Object.keys(registry.get(conn.config.id)?.agentStates ?? {}).sort()).toEqual(["pane:%3", "session:session-1"]);
+    registry.reconcileAgentPanes(conn.config.id, { sessionId: "session-1", tmuxServer: SERVER_A, panes: ["%3"] });
+    expect(shownStates(registry, conn.config.id)).toEqual([
+      ["session-1", SERVER_A, "%3", "idle"],
+      ["session-1", SERVER_B, "%9", "idle"],
+      ["session-1", undefined, undefined, "idle"],
+    ]);
+  });
 
-    registry.reconcileAgentPanes(conn.config.id, []);
-    expect(Object.keys(registry.get(conn.config.id)?.agentStates ?? {})).toEqual(["session:session-1"]);
+  it("keeps the same pane id apart on two tmux servers", async () => {
+    const { registry, sockets } = agentRegistry(twoSessions);
+    const conn = await registry.addServer({ url: "http://one.test", token: "one" });
+    const socket = await connectedSocket(sockets);
+
+    socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "PermissionRequest", at: 10, pane: "%1", tmuxServer: SERVER_A }) });
+    socket.onmessage?.({ data: stateEvent({ agent: "codex", event: "Stop", at: 11, pane: "%1", tmuxServer: SERVER_B }) });
+
+    expect(shownStates(registry, conn.config.id)).toEqual([
+      ["session-1", SERVER_A, "%1", "waiting"],
+      ["session-1", SERVER_B, "%1", "idle"],
+    ]);
+  });
+
+  it("keeps the same pane id apart in two sessions when neither names a tmux server", async () => {
+    const { registry, sockets } = agentRegistry(twoSessions);
+    const conn = await registry.addServer({ url: "http://one.test", token: "one" });
+    const socket = await connectedSocket(sockets);
+
+    socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "PermissionRequest", at: 10, pane: "%1" }) });
+    socket.onmessage?.({ data: stateEvent({ agent: "codex", event: "Stop", at: 11, pane: "%1" }, "session-2") });
+
+    expect(shownStates(registry, conn.config.id)).toEqual([
+      ["session-1", undefined, "%1", "waiting"],
+      ["session-2", undefined, "%1", "idle"],
+    ]);
+  });
+
+  it("follows one pane from the session it started in to the one it reports through later", async () => {
+    const onAttention = vi.fn();
+    const { registry, sockets } = agentRegistry({ ...twoSessions, onAttention });
+    const conn = await registry.addServer({ url: "http://one.test", token: "one" });
+    const socket = await connectedSocket(sockets);
+    const waiting = { agent: "claude-code", event: "PermissionRequest", pane: "%1", tmuxServer: SERVER_A };
+
+    socket.onmessage?.({ data: stateEvent({ ...waiting, at: 10 }) });
+    socket.onmessage?.({ data: stateEvent({ ...waiting, at: 11 }, "session-2") });
+    expect(shownStates(registry, conn.config.id)).toEqual([["session-2", SERVER_A, "%1", "waiting"]]);
+    expect(onAttention).toHaveBeenCalledTimes(1);
+
+    socket.onmessage?.({ data: exited("session-1") });
+    expect(shownStates(registry, conn.config.id)).toEqual([["session-2", SERVER_A, "%1", "waiting"]]);
+
+    socket.onmessage?.({ data: exited("session-2") });
+    expect(shownStates(registry, conn.config.id)).toEqual([]);
+  });
+
+  it("hands a pane to the live session that still shows it when its reporting session exits", async () => {
+    const { registry, sockets } = agentRegistry(twoSessions);
+    const conn = await registry.addServer({ url: "http://one.test", token: "one" });
+    const socket = await connectedSocket(sockets);
+    const listing = { tmuxServer: SERVER_A, panes: ["%1", "%2"], agents: { "%1": ["claude-code"], "%2": ["claude-code"] } };
+
+    for (const pane of ["%1", "%2"]) {
+      socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "PermissionRequest", at: 10, pane, tmuxServer: SERVER_A }) });
+    }
+    registry.reconcileAgentPanes(conn.config.id, { ...listing, sessionId: "session-1", attachedPanes: ["%1", "%2"] });
+    registry.reconcileAgentPanes(conn.config.id, { ...listing, sessionId: "session-2", attachedPanes: ["%1"] });
+    socket.onmessage?.({ data: exited("session-1") });
+
+    expect(shownStates(registry, conn.config.id)).toEqual([["session-2", SERVER_A, "%1", "waiting"]]);
+
+    socket.onmessage?.({ data: exited("session-2") });
+    expect(shownStates(registry, conn.config.id)).toEqual([]);
+    expect(registry.get(conn.config.id)?.tmuxViews).toEqual({});
+  });
+
+  it("does not hand a pane to a session that has left tmux since it showed it", async () => {
+    const sessions = [{ id: "session-1", cmd: "zsh", args: [], process: "tmux" }, { id: "session-2", cmd: "zsh", args: [], process: "zsh" }];
+    const { registry, sockets } = agentRegistry({ createClient: () => clientWith({ sessions }) });
+    const conn = await registry.addServer({ url: "http://one.test", token: "one" });
+    const socket = await connectedSocket(sockets);
+
+    socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "PermissionRequest", at: 10, pane: "%1", tmuxServer: SERVER_A }) });
+    registry.reconcileAgentPanes(conn.config.id, { sessionId: "session-2", tmuxServer: SERVER_A, panes: ["%1"], attachedPanes: ["%1"] });
+    socket.onmessage?.({ data: exited("session-1") });
+
+    expect(shownStates(registry, conn.config.id)).toEqual([]);
+  });
+
+  it("forgets what a session showed once it leaves tmux or disappears", async () => {
+    const inTmux = (id: string) => ({ id, cmd: "zsh", args: [], process: "tmux" });
+    const client = clientWith({ sessions: [inTmux("session-1"), inTmux("session-2"), inTmux("session-3")] });
+    const { registry, sockets } = agentRegistry({ createClient: () => client });
+    const conn = await registry.addServer({ url: "http://one.test", token: "one" });
+    await connectedSocket(sockets);
+    for (const sessionId of ["session-1", "session-2", "session-3"]) {
+      registry.reconcileAgentPanes(conn.config.id, { sessionId, tmuxServer: SERVER_A, panes: ["%1"], attachedPanes: ["%1"] });
+    }
+
+    client.getSessions.mockResolvedValue([inTmux("session-1"), { ...inTmux("session-2"), process: "zsh" }]);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(Object.keys(registry.get(conn.config.id)?.tmuxViews ?? {})).toEqual(["session-1"]);
+  });
+
+  it("does not lend a question a waiting pane of a tmux server the session has left", async () => {
+    const onAttention = vi.fn();
+    const { registry, sockets } = agentRegistry({ onAttention });
+    const conn = await registry.addServer({ url: "http://one.test", token: "one" });
+    const socket = await connectedSocket(sockets);
+
+    socket.onmessage?.({ data: stateEvent({ agent: "claude-code", event: "PermissionRequest", at: 10, pane: "%1", tmuxServer: SERVER_A }) });
+    registry.reconcileAgentPanes(conn.config.id, { sessionId: "session-1", tmuxServer: SERVER_B, panes: ["%1"], attachedPanes: ["%1"] });
+    socket.onmessage?.({ data: JSON.stringify({
+      t: "event",
+      requestId: "request-1",
+      ttl: 0,
+      event: { sessionId: "session-1", type: "choux.question", data: { message: "Allow?", options: [{ id: "yes", label: "Yes" }] } },
+    }) });
+
+    expect(onAttention).toHaveBeenLastCalledWith({ serverId: conn.config.id, sessionId: "session-1" });
   });
 
   it("calls for attention once per transition into waiting", async () => {
@@ -1254,7 +1384,7 @@ describe("server registry agent state", () => {
       pane: "%7",
     }) });
     await vi.advanceTimersByTimeAsync(1000);
-    expect(registry.get(conn.config.id)?.agentStates["pane:%7"]?.stale).toBe(true);
+    expect(registry.get(conn.config.id)?.agentStates[unidentifiedPaneKey("session-1", "%7")]?.stale).toBe(true);
 
     socket.onmessage?.({ data: JSON.stringify({
       t: "event",
