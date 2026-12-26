@@ -80,7 +80,11 @@ A `Bash` request is sent as a `command` block. For `apply_patch`, the bridge
 splits Codex's patch envelope by file and converts each change to the same native
 `diff` block used by the Claude Code integration. New and updated files therefore
 use Choux's inline diff display; delete-only sections use a labelled file field,
-and an unrecognised patch falls back to a clipped raw preview. The command block
+and an unrecognised patch falls back to a clipped raw preview. A patch too large
+to send whole is first cut per file, then files are left out, added and changed
+ones before deletions. The message counts both, a cut file says how many
+characters are missing, and files left out are named under **Not shown**, up to a
+limit past which the rest are counted. The command block
 does not claim a working directory - Codex reports the turn's `cwd`, which is not
 necessarily where the command runs. Every other tool, including MCP and extension
 tools under their own canonical names, is sent as a `fields` block built from an
@@ -158,8 +162,8 @@ monospace panel with its working directory and a badge when the sandbox is off.
 `Read` and `WebFetch` are sent as a `fields` block - path and line range, URL
 and what is being asked of it. `Edit` and `Write` are sent as a `diff` block:
 `Edit` diffs its replaced text against the replacement, `Write` shows its
-content as entirely new. Long content is previewed, not sent whole. Every other
-tool keeps the plain text rendering.
+content as entirely new. Long content is cut, and a badge says how many
+characters are not shown. Every other tool keeps the plain text rendering.
 
 Answers keep Claude Code's own yes/no wording rather than an allow/deny one of
 their own. Beyond **Yes** and **No**, the dialog offers whatever Claude Code

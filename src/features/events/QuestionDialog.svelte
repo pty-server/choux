@@ -1,5 +1,4 @@
 <script lang="ts">
-  import SvelteDiff from "@humanspeak/svelte-diff";
   import Highlight from "svelte-highlight";
   import bash from "svelte-highlight/languages/bash";
   import javascript from "svelte-highlight/languages/javascript";
@@ -9,9 +8,12 @@
   import ruby from "svelte-highlight/languages/ruby";
   import sql from "svelte-highlight/languages/sql";
   import "svelte-highlight/styles/github-dark.css";
+  import DiffView from "./DiffView.svelte";
+  import VisibleText from "./VisibleText.svelte";
   import { commandSegments, type CommandLanguage } from "./heredoc";
   import { deliveryMessage } from "./deliveryMessage";
   import { createQuestionGestureGuard, wrapIndex } from "./questionGesture";
+  import { hasHiddenCharacters } from "./visibleText";
   import type { PendingQuestion, QuestionResponse, QuestionResponseResult } from "../../registry/types";
 
   interface Props {
@@ -153,7 +155,9 @@
 
   function moveFocus(elements: HTMLElement[], step: 1 | -1): void {
     const current = elements.findIndex((element) => element === document.activeElement);
-    elements[wrapIndex(current, step, elements.length)]?.focus();
+    const next = elements[wrapIndex(current, step, elements.length)];
+    next?.focus();
+    next?.scrollIntoView({ block: "nearest" });
   }
 
   function navigateByKey(event: KeyboardEvent & { currentTarget: HTMLElement }): void {
@@ -209,56 +213,52 @@
           {/if}
           {#if queued > 0}<span class="queued">{queued} more waiting</span>{/if}
         </div>
-        <h2 id="question-title">{question.title || "Question"}</h2>
-        <p id="question-message" class="message scrollable" tabindex="-1">{question.message}</p>
+        <h2 id="question-title"><VisibleText text={question.title || "Question"} /></h2>
+        <p id="question-message" class="message scrollable" tabindex="-1"><VisibleText text={question.message} /></p>
         {#if question.blocks.length > 0}
-          <div class="blocks scrollable" tabindex="-1">
-            {#each question.blocks as block, index (index)}
-              <section class="block">
-                {#if block.kind === "command"}
-                  <header>
-                    <span class="kind">Command</span>
-                    {#if block.cwd}<span class="cwd">{block.cwd}</span>{/if}
-                    {#each block.badges ?? [] as badge (badge)}<span class="badge">{badge}</span>{/each}
-                  </header>
-                  <div class="code">
-                    {#each commandSegments(block.command) as segment, position (position)}
-                      {@const grammar = GRAMMARS[segment.language]}
-                      {#if grammar}<Highlight language={grammar} code={segment.code} />{:else}<pre>{segment.code}</pre>{/if}
-                    {/each}
-                  </div>
-                {:else if block.kind === "diff"}
-                  <header>
-                    <span class="kind">{block.before.length === 0 ? "New content" : "Change"}</span>
-                    {#if block.path}<span class="cwd">{block.path}</span>{/if}
-                    {#each block.badges ?? [] as badge (badge)}<span class="badge">{badge}</span>{/each}
-                  </header>
-                  <div class="diff">
-                    <SvelteDiff originalText={block.before} modifiedText={block.after} cleanupSemantic>
-                      {#snippet remove(text: string)}<del>{text}</del>{/snippet}
-                      {#snippet insert(text: string)}<ins>{text}</ins>{/snippet}
-                      {#snippet lineBreak()}<br />{/snippet}
-                    </SvelteDiff>
-                  </div>
-                {:else}
-                  <header><span class="kind">{block.title || "Details"}</span></header>
-                  <dl>
-                    {#each block.fields as field (field.label)}
-                      <dt>{field.label}</dt>
-                      <dd>{field.value}</dd>
-                    {/each}
-                  </dl>
-                {/if}
-              </section>
-            {/each}
+          <div class="detail">
+            <div class="blocks scrollable" tabindex="-1">
+              {#each question.blocks as block, index (index)}
+                <section class="block">
+                  {#if block.kind === "command"}
+                    <header>
+                      <span class="kind">Command</span>
+                      {#if block.cwd}<span class="location"><VisibleText text={block.cwd} /></span>{/if}
+                      {#each block.badges ?? [] as badge, position (position)}<span class="badge"><VisibleText text={badge} /></span>{/each}
+                    </header>
+                    <div class="code">
+                      {#each commandSegments(block.command) as segment, position (position)}
+                        {@const grammar = GRAMMARS[segment.language]}
+                        {#if grammar && !hasHiddenCharacters(segment.code)}<Highlight language={grammar} code={segment.code} />{:else}<pre><VisibleText text={segment.code} /></pre>{/if}
+                      {/each}
+                    </div>
+                  {:else if block.kind === "diff"}
+                    <header>
+                      <span class="kind">{block.before.length === 0 ? "New content" : "Change"}</span>
+                      {#if block.path}<span class="location"><VisibleText text={block.path} /></span>{/if}
+                      {#each block.badges ?? [] as badge, position (position)}<span class="badge"><VisibleText text={badge} /></span>{/each}
+                    </header>
+                    <DiffView before={block.before} after={block.after} />
+                  {:else}
+                    <header><span class="kind"><VisibleText text={block.title || "Details"} /></span></header>
+                    <dl>
+                      {#each block.fields as field, position (position)}
+                        <dt><VisibleText text={field.label} /></dt>
+                        <dd><VisibleText text={field.value} /></dd>
+                      {/each}
+                    </dl>
+                  {/if}
+                </section>
+              {/each}
+            </div>
           </div>
         {/if}
         <div class="options" aria-label="Answer options">
           {#each question.options as option (option.id)}
             <button type="button" class="option" aria-disabled={!answerable} data-question-control="option:{option.id}" onclick={(event) => respond(event, `option:${option.id}`, { answer: option.id })}>
-              <span>{option.label}</span>
-              {#if option.description}<small>{option.description}</small>{/if}
-              {#if option.preview}<pre class="preview">{option.preview}</pre>{/if}
+              <span><VisibleText text={option.label} /></span>
+              {#if option.description}<small><VisibleText text={option.description} /></small>{/if}
+              {#if option.preview}<pre class="preview"><VisibleText text={option.preview} /></pre>{/if}
             </button>
           {/each}
         </div>
@@ -297,19 +297,16 @@
   h2, p { margin: 0; }
   h2 { font-size: 1rem; }
   .message { flex: 0 0 auto; max-height: 30dvh; padding-right: var(--sp-1); white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; line-height: 1.45; }
-  .blocks { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--sp-2); overflow-y: auto; }
+  .detail { height: 12rem; flex: 1 1 content; display: flex; flex-direction: column; }
+  .blocks { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--sp-2); overflow-y: auto; }
   .block { flex: 0 0 auto; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
   .block header { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1) var(--sp-2); background: var(--bg-elevated); border-bottom: 1px solid var(--border); font-size: 0.7rem; }
   .kind { color: var(--fg-dim); text-transform: uppercase; letter-spacing: 0.06em; }
-  .cwd { flex: 1 1 auto; min-width: 0; color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .badge { flex: 0 0 auto; padding: 1px var(--sp-1); color: var(--status-offline); border: 1px solid currentColor; border-radius: 999px; }
+  .location { flex: 1 1 auto; min-width: 0; color: var(--fg-dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .badge { flex: 0 1 auto; overflow-wrap: anywhere; padding: 1px var(--sp-1); color: var(--status-offline); border: 1px solid currentColor; border-radius: 999px; }
   .code { padding: var(--sp-2); }
   .block :global(pre) { margin: 0; padding: 0; font: inherit; font-size: 0.85rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
   .block :global(pre code.hljs) { padding: 0; background: transparent; }
-  .diff { padding: var(--sp-2); font-size: 0.85rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
-  del, ins { text-decoration: none; border-radius: 2px; }
-  del { color: var(--status-offline); background: color-mix(in srgb, var(--status-offline) 18%, transparent); }
-  ins { color: var(--status-online); background: color-mix(in srgb, var(--status-online) 18%, transparent); }
   dl { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: var(--sp-1) var(--sp-3); margin: 0; padding: var(--sp-2); font-size: 0.85rem; }
   dt { color: var(--fg-dim); }
   dd { margin: 0; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }

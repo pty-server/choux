@@ -148,6 +148,33 @@ describe("choux_permission_request.py diff sizing", () => {
 
     expect(block.after.length).toBeGreaterThan(20000);
   });
+
+  it("says how much of a shortened edit is missing", async () => {
+    await run(editRequest("a".repeat(25_000), "b".repeat(24_500)));
+    const [block] = emitted().question.data.blocks;
+
+    expect(block.badges).toEqual(["1,500 characters not shown"]);
+  });
+
+  it("adds nothing to the badges of an edit that is shown whole", async () => {
+    await run(editRequest("before", "after"));
+
+    expect(emitted().question.data.blocks[0]).not.toHaveProperty("badges");
+  });
+
+  it("says how much of a long command is missing", async () => {
+    await run(JSON.stringify({ ...bashRequest, tool_input: { command: "x".repeat(2_000), dangerouslyDisableSandbox: true } }));
+
+    expect(emitted().question.data.blocks[0].badges).toEqual(["sandbox disabled", "500 characters not shown"]);
+  });
+
+  it("names the file that a write leaves empty", async () => {
+    await run(JSON.stringify({ ...bashRequest, tool_name: "Write", tool_input: { file_path: "/workspace/notes.md", content: "" } }));
+
+    expect(emitted().question.data.blocks).toEqual([
+      { kind: "fields", fields: [{ label: "File", value: "/workspace/notes.md" }, { label: "Content", value: "Empty" }] },
+    ]);
+  });
 });
 
 const TMUX_ENV = { TMUX: "/tmp/choux-test/default,4242,0", TMUX_PANE: "%3" };

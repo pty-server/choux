@@ -39,6 +39,12 @@ each block its own presentation.
 | `fields` | `fields` (required: `{ label, value }` entries), `title` | A labelled list - a URL and what is being asked of it, a path and a line range. Entries with an empty `label` or `value` are dropped; a block left with none is dropped whole |
 | `diff` | `before`, `after` (at least one non-empty), `path`, `badges` | The change between the two texts, insertions and deletions marked inline. Leave `before` empty for content that is entirely new - the header then reads "New content" instead of "Change" |
 
+Characters that would not be seen, such as bidirectional overrides, zero-width
+characters and carriage returns, are named in every field, except where an emoji or
+a word needs them. A changed character is always named.
+Changed text also marks its line ends, tabs and trailing spaces. When the change
+in a `diff` cannot be marked, both texts are shown one after the other.
+
 Keep `message` a one-line summary when you send blocks; it is the sentence above
 the panel, not a second copy of the payload.
 

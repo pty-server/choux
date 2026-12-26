@@ -237,7 +237,7 @@ describe("choux_permission_request.py", () => {
     }), { PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events" });
 
     const [block] = question().data.blocks;
-    expect(block).toMatchObject({ kind: "command", badges: ["patch"] });
+    expect(block).toMatchObject({ kind: "command", badges: ["patch", "5,030 characters not shown"] });
     expect(block.command.length).toBeLessThan(patch.length);
     expect(block.command).toContain("[truncated]");
   });
@@ -296,6 +296,137 @@ describe("choux_permission_request.py", () => {
     const blocks = question().data.blocks;
     expect(blocks[0]).toMatchObject({ kind: "diff", path: "src/file0.ts" });
     expect(blocks[blocks.length - 1]).toMatchObject({ kind: "fields", title: "Not shown" });
+  });
+
+  describe("a patch that has to be cut", () => {
+    const added = (name, lines = 60) => {
+      const body = Array.from({ length: lines }, (_, index) => `+${name} ${index}: ${"filler ".repeat(6)}`).join("\n");
+      return `*** Add File: ${name}\n${body}`;
+    };
+
+    async function patchQuestion(sections) {
+      fakePtys([{ exit: 0, stdout: '{"answer":"deny"}' }]);
+      await run(PERMISSION_SCRIPT, JSON.stringify({
+        ...bashRequest,
+        tool_name: "apply_patch",
+        tool_input: { command: ["*** Begin Patch", ...sections, "*** End Patch"].join("\n") },
+      }), { PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events" });
+      const [call] = calls();
+      expect(Buffer.byteLength(call.argv.at(-1), "utf8")).toBeLessThanOrEqual(60000);
+      return question().data;
+    }
+
+    const deletions = (data) => data.blocks.filter((block) => block.title === "Delete a file").map((block) => block.fields[0].value);
+    const notShown = (data) => Object.fromEntries(data.blocks.at(-1).fields.map(({ label, value }) => [label, value.split("\n")]));
+
+    it("keeps a deletion that follows more added files than fit", async () => {
+      const names = Array.from({ length: 100 }, (_, index) => `src/file${index}.ts`);
+      const data = await patchQuestion([...names.map((name) => added(name)), "*** Delete File: src/precious.ts"]);
+
+      expect(deletions(data)).toEqual(["src/precious.ts"]);
+      const drawn = data.blocks.filter((block) => block.kind === "diff").map((block) => block.path);
+      expect([...drawn, ...notShown(data)["Added or changed files"]].sort()).toEqual([...names].sort());
+      expect(data.message).toBe(`Codex wants to change files. Not everything is shown: ${100 - drawn.length} of 101 file changes are left out, ${drawn.length} are cut short.`);
+    });
+
+    it("says how much of a shortened file is missing", async () => {
+      const data = await patchQuestion([added("src/big.ts", 2000), "*** Delete File: src/precious.ts"]);
+      const [big] = data.blocks;
+
+      expect(big.path).toBe("src/big.ts");
+      expect(big.after).toContain("[truncated]");
+      expect(big.badges).toEqual([expect.stringMatching(/^[\d,]+ characters not shown$/)]);
+      expect(data.message).toBe("Codex wants to change files. Not everything is shown: 1 of 2 file changes is cut short.");
+    });
+
+    it("names deletions it had to drop, and counts the ones it cannot name", async () => {
+      const sections = Array.from({ length: 3000 }, (_, index) => `*** Delete File: src/directory/file${index}.ts`);
+      const data = await patchQuestion([added("src/new.ts"), ...sections]);
+
+      const drawn = deletions(data);
+      const listed = notShown(data)["Deleted files"];
+      const unnamed = Number(/^(\d+) more files, too many to name$/.exec(listed.at(-1))?.[1]);
+      expect(drawn.length).toBeGreaterThan(100);
+      expect(listed.length).toBeGreaterThan(50);
+      expect(drawn.length + (listed.length - 1) + unnamed).toBe(3000);
+      expect(notShown(data)["Added or changed files"]).toEqual(["src/new.ts"]);
+    });
+
+    it("names a dropped file with both of its paths", async () => {
+      const files = Array.from({ length: 100 }, (_, index) => added(`src/file${index}.ts`));
+      const moved = `*** Update File: src/old.ts\n*** Move to: src/new.ts\n@@\n-a\n+${"b".repeat(5000)}`;
+      const data = await patchQuestion([...files, moved]);
+
+      expect(notShown(data)["Added or changed files"]).toContain("src/new.ts (moved from src/old.ts)");
+    });
+
+    it("still names a file whose path alone would not fit", async () => {
+      const data = await patchQuestion([`*** Delete File: src/${"long/".repeat(20000)}precious.ts`]);
+
+      const [name] = notShown(data)["Deleted files"];
+      expect(name.startsWith("src/long/")).toBe(true);
+      expect(name.endsWith("precious.ts")).toBe(true);
+    });
+
+    it("cuts a very large patch without stalling", async () => {
+      const startedAt = performance.now();
+      const data = await patchQuestion(Array.from({ length: 5000 }, (_, index) => added(`src/file${index}.ts`, 4)));
+
+      expect(performance.now() - startedAt).toBeLessThan(3000);
+      expect(notShown(data)["Added or changed files"].at(-1)).toMatch(/^\d+ more files, too many to name$/);
+    });
+  });
+
+  it("shows a change that leaves no text to compare", async () => {
+    fakePtys([{ exit: 0, stdout: '{"answer":"deny"}' }]);
+    const patch = [
+      "*** Begin Patch",
+      "*** Add File: empty.txt",
+      "*** Add File: blank.txt",
+      "+",
+      "*** Update File: squeezed.txt",
+      "@@",
+      "-",
+      "*** End Patch",
+    ].join("\n");
+    await run(PERMISSION_SCRIPT, JSON.stringify({ ...bashRequest, tool_name: "apply_patch", tool_input: { command: patch } }), { PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events" });
+
+    expect(question().data.blocks).toEqual([
+      { kind: "fields", title: "Write a file", fields: [{ label: "File", value: "empty.txt" }, { label: "Content", value: "Empty" }] },
+      { kind: "fields", title: "Write a file", fields: [{ label: "File", value: "blank.txt" }, { label: "Content", value: "One blank line" }] },
+      { kind: "fields", title: "Change a file", fields: [{ label: "File", value: "squeezed.txt" }, { label: "Change", value: "Only blank lines" }] },
+    ]);
+  });
+
+  it("reads patch lines the way Codex does", async () => {
+    fakePtys([{ exit: 0, stdout: '{"answer":"deny"}' }]);
+    const patch = [
+      "*** Begin Patch",
+      "*** Update File: run.sh",
+      "@@",
+      " start",
+      "",
+      "-safe",
+      "+safe\frm -rf build\u2028echo done",
+      "*** Add File: notes.txt\r",
+      "+one\r",
+      "  *** Delete File: precious.txt",
+      "*** End Patch",
+    ].join("\n");
+    await run(PERMISSION_SCRIPT, JSON.stringify({ ...bashRequest, tool_name: "apply_patch", tool_input: { command: patch } }), { PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events" });
+
+    expect(question().data.blocks).toEqual([
+      { kind: "diff", path: "run.sh", before: "start\n\nsafe", after: "start\n\nsafe\frm -rf build\u2028echo done" },
+      { kind: "diff", path: "notes.txt", before: "", after: "one" },
+      { kind: "fields", title: "Delete a file", fields: [{ label: "File", value: "precious.txt" }] },
+    ]);
+  });
+
+  it("says how much of a long command is missing", async () => {
+    fakePtys([{ exit: 0, stdout: '{"answer":"deny"}' }]);
+    await run(PERMISSION_SCRIPT, JSON.stringify({ ...bashRequest, tool_input: { command: "x".repeat(5500) } }), { PTYS_EVENT_ENDPOINT: "http://127.0.0.1:1/v1/events" });
+
+    expect(question().data.blocks[0].badges).toEqual(["1,500 characters not shown"]);
   });
 
   it("sends an unknown structured tool as allowlisted fields", async () => {

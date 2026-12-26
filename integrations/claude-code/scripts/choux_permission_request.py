@@ -74,6 +74,11 @@ def diff_preview(value: str, limit: int) -> str:
     return f"{value[:limit]}\n\n[preview truncated]"
 
 
+def cut_badges(limit: int, *texts: str) -> list[str]:
+    missing = sum(max(0, len(text) - limit) for text in texts)
+    return [f"{missing:,} characters not shown"] if missing else []
+
+
 def event_bytes(question: dict[str, Any]) -> int:
     return len(json.dumps(question, ensure_ascii=False).encode("utf-8", "surrogatepass"))
 
@@ -195,8 +200,12 @@ def command_question(command: str, description: str | None, tool_input: dict[str
     block: dict[str, Any] = {"kind": "command", "command": clipped(command)}
     if isinstance(cwd, str) and cwd:
         block["cwd"] = cwd
+    badges = []
     if tool_input.get("dangerouslyDisableSandbox") is True:
-        block["badges"] = ["sandbox disabled"]
+        badges.append("sandbox disabled")
+    badges.extend(cut_badges(MAX_MESSAGE_LENGTH, command))
+    if badges:
+        block["badges"] = badges
 
     return {
         "type": "choux.question",
@@ -270,14 +279,17 @@ def diff_question(title: str, message: str, path: str, before: object, after: ob
 
 
 def fit_diffs(question: dict[str, Any]) -> None:
-    diffs = [(block, block["before"], block["after"]) for block in question["data"].get("blocks", []) if block["kind"] == "diff"]
+    diffs = [(block, block["before"], block["after"], block.get("badges", [])) for block in question["data"].get("blocks", []) if block["kind"] == "diff"]
     if not diffs:
         return
     limit = MAX_DIFF_LENGTH
     while True:
-        for block, before, after in diffs:
+        for block, before, after, badges in diffs:
             block["before"] = diff_preview(before, limit)
             block["after"] = diff_preview(after, limit)
+            shown = [*badges, *cut_badges(limit, before, after)]
+            if shown:
+                block["badges"] = shown
         if limit <= MIN_DIFF_LENGTH or event_bytes(question) <= MAX_EVENT_BYTES:
             return
         limit //= 2
@@ -297,6 +309,13 @@ def edit_question(tool_input: dict[str, Any], description: str | None, suggestio
 
 def write_question(tool_input: dict[str, Any], description: str | None, suggestions: list[dict[str, Any]]) -> dict[str, Any]:
     content = tool_input.get("content")
+    if content == "":
+        return fields_question(
+            "Write a file",
+            description or "Claude Code wants to write a file.",
+            [("File", tool_input["file_path"]), ("Content", "Empty")],
+            suggestions,
+        )
     lines = len(content.splitlines()) if isinstance(content, str) else 0
     return diff_question(
         "Write a file",
@@ -325,11 +344,13 @@ def mcp_question(tool_name: str, tool_input: dict[str, Any], description: str | 
     blocks: list[dict[str, Any]] = []
     command = tool_input.get("command")
     if isinstance(command, str) and command.strip():
+        cut = cut_badges(MAX_MESSAGE_LENGTH, command.strip())
         working = tool_input.get("cwd") if isinstance(tool_input.get("cwd"), str) else cwd
         blocks.append({
             "kind": "command",
             "command": clipped(command.strip()),
             **({"cwd": working} if isinstance(working, str) and working else {}),
+            **({"badges": cut} if cut else {}),
         })
 
     hoisted = {"command", "cwd", "description"} if blocks else {"description"}
