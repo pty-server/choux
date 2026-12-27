@@ -50,7 +50,7 @@ jobs:
           echo "$sha  $ASSET"
 
       - name: Checkout tap
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: pty-server/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
