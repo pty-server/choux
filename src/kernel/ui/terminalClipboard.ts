@@ -2,7 +2,9 @@
 // the shell (which owns commands and keybindings). The pane publishes itself
 // here on mount so a command can act on whatever terminal is focused.
 
-export interface TerminalClipboardTarget {
+import type { FocusableTerminal } from "../../registry/types";
+
+export interface TerminalClipboardTarget extends FocusableTerminal {
   copySelection(): Promise<boolean>;
   paste(): Promise<void>;
   selectAll(): void;

@@ -233,6 +233,10 @@ export type QuestionResponseResult =
 
 export type AggregateServerStatus = "online" | "offline" | "degraded";
 
+export interface FocusableTerminal {
+  focus(): boolean;
+}
+
 export interface ServerRegistry {
   readonly servers: ServerConn[];
   readonly defaultServerId: string | undefined;

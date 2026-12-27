@@ -12,9 +12,10 @@
   import VisibleText from "./VisibleText.svelte";
   import { commandSegments, type CommandLanguage } from "./heredoc";
   import { deliveryMessage } from "./deliveryMessage";
+  import { createQuestionFocusReturn, documentFocusSurface } from "./questionFocusReturn";
   import { createQuestionGestureGuard, wrapIndex } from "./questionGesture";
   import { hasHiddenCharacters } from "./visibleText";
-  import type { PendingQuestion, QuestionResponse, QuestionResponseResult } from "../../registry/types";
+  import type { FocusableTerminal, PendingQuestion, QuestionResponse, QuestionResponseResult } from "../../registry/types";
 
   interface Props {
     question: PendingQuestion | undefined;
@@ -22,17 +23,18 @@
     unconfirmed?: number;
     onRespond: (id: string, response: QuestionResponse) => Promise<QuestionResponseResult>;
     onDismiss: (id: string) => void;
+    shownTerminal?: () => FocusableTerminal | undefined;
   }
 
   const GRAMMARS: Partial<Record<CommandLanguage, typeof bash>> = { bash, python, javascript, ruby, perl, php, sql };
 
-  let { question, queued = 0, unconfirmed = 0, onRespond, onDismiss }: Props = $props();
+  let { question, queued = 0, unconfirmed = 0, onRespond, onDismiss, shownTerminal = () => undefined }: Props = $props();
   let note = $state("");
   let error = $state("");
   let overlay = $state<HTMLDivElement>();
   let now = $state(Date.now());
-  let displacedFocus: HTMLElement | undefined;
   const guard = createQuestionGestureGuard(() => performance.now());
+  const focusReturn = createQuestionFocusReturn(documentFocusSurface(() => shownTerminal()));
 
   const showsDiff = $derived(question?.blocks.some((block) => block.kind === "diff") === true);
   const questionId = $derived(question?.id);
@@ -51,13 +53,21 @@
     return () => clearInterval(timer);
   });
 
+  $effect.pre(() => {
+    if (questionId === undefined) return;
+    focusReturn.opened();
+    if (answerable || uncertain) focusReturn.answerAwaited();
+  });
+
+  $effect(() => () => focusReturn.dispose());
+
   $effect(() => {
     const shownId = questionId;
     guard.show(shownId);
     note = "";
     error = "";
     if (shownId === undefined) {
-      returnDisplacedFocus();
+      focusReturn.closed();
       return;
     }
     return afterNextPaint(() => guard.painted(shownId));
@@ -97,24 +107,26 @@
       isComposing: event.isComposing,
       control: controlUnder(event),
     });
+    if (!focusReturn.keyDown(event)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
   }
 
   function keepFocusInDialog(event: FocusEvent): void {
     if (!overlay || !(event.target instanceof Node) || overlay.contains(event.target)) return;
-    if (event.target instanceof HTMLElement) displacedFocus = event.target;
+    if (event.target instanceof HTMLElement) focusReturn.displaced(event.target);
     const dialog = overlay.querySelector<HTMLElement>(".dialog");
     if (dialog) focusWithoutScrolling(dialog);
   }
 
-  function returnDisplacedFocus(): void {
-    if (questionId !== undefined || displacedFocus === undefined || guard.holdsActivationKey()) return;
-    if (displacedFocus.isConnected && document.activeElement === document.body) focusWithoutScrolling(displacedFocus);
-    displacedFocus = undefined;
-  }
-
   function trackKeyUp(event: KeyboardEvent): void {
     guard.keyUp(event);
-    returnDisplacedFocus();
+    focusReturn.keyUp(event);
+  }
+
+  function trackWindowFocus(): void {
+    guard.windowFocused();
+    focusReturn.windowFocused();
   }
 
   function keepFocusOnBackdropPress(event: MouseEvent): void {
@@ -134,6 +146,7 @@
   async function respond(event: MouseEvent, control: string, response: { answer: string } | { cancelled: true }): Promise<void> {
     const answeredId = activatedQuestion(event, control);
     if (answeredId === undefined || !answerable) return;
+    focusReturn.answered();
     error = "";
     const result = await onRespond(answeredId, { ...response, ...(normalizedNote() === undefined ? {} : { note: normalizedNote() }) });
     if (answeredId === questionId) error = result.ok ? "" : result.error;
@@ -145,7 +158,9 @@
       return;
     }
     const dismissedId = activatedQuestion(event, "dismiss");
-    if (dismissedId !== undefined) onDismiss(dismissedId);
+    if (dismissedId === undefined) return;
+    focusReturn.answered();
+    onDismiss(dismissedId);
   }
 
   function tabStops(container: HTMLElement): HTMLElement[] {
@@ -182,7 +197,7 @@
   onpointercancelcapture={(event) => guard.pointerCancel(event)}
   onkeydowncapture={trackKeyDown}
   onkeyupcapture={trackKeyUp}
-  onfocus={() => guard.windowFocused()}
+  onfocus={trackWindowFocus}
   onblur={() => guard.windowBlurred()}
   onfocusin={keepFocusInDialog}
 />

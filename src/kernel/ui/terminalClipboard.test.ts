@@ -14,6 +14,7 @@ function target(): TerminalClipboardTarget {
     paste: async () => {},
     selectAll: () => {},
     openFind: async () => {},
+    focus: () => true,
   };
 }
 

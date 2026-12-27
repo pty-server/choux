@@ -382,6 +382,7 @@
     unconfirmed={unconfirmedCount}
     onRespond={(id, response) => serverRegistry.answerQuestion(id, response)}
     onDismiss={(id) => serverRegistry.dismissUncertainQuestion(id)}
+    shownTerminal={activeTerminalClipboard}
   />
 </div>
 

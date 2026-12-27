@@ -44,7 +44,6 @@ export interface QuestionGestureGuard {
   pointerCancel(pointer: { readonly isPrimary: boolean }): void;
   keyDown(press: KeyPress): void;
   keyUp(release: KeyRelease): void;
-  holdsActivationKey(): boolean;
   activate(click: ControlClick): string | undefined;
 }
 
@@ -157,10 +156,6 @@ export function createQuestionGestureGuard(now: () => number): QuestionGestureGu
       const source = code || key;
       heldKeys.delete(source);
       release(source);
-    },
-
-    holdsActivationKey() {
-      return heldKeys.size > 0;
     },
 
     activate({ control, clickCount }) {

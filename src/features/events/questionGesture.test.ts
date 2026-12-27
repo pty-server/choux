@@ -270,15 +270,6 @@ describe("keyboard gestures", () => {
     expect(click(ALLOW, 0)).toBeUndefined();
   });
 
-  it("reports whether an activation key is held", () => {
-    keyDown("a", undefined);
-    expect(guard.holdsActivationKey()).toBe(false);
-    keyDown("Enter", undefined);
-    expect(guard.holdsActivationKey()).toBe(true);
-    keyUp("Enter");
-    expect(guard.holdsActivationKey()).toBe(false);
-  });
-
   it("ignores Enter held from one question into the next", () => {
     showSettled("A");
     keyDown("Enter", ALLOW);

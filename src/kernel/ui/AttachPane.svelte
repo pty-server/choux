@@ -170,6 +170,11 @@
     }, 60);
   }
 
+  function focusTerminal(): boolean {
+    terminal?.focus();
+    return container?.contains(document.activeElement) ?? false;
+  }
+
   async function openFind(): Promise<void> {
     await tick();
     if (document.querySelector('[aria-modal="true"]')) return;
@@ -205,6 +210,7 @@
       paste: pasteFromClipboard,
       selectAll: () => terminal?.selectAll(),
       openFind,
+      focus: focusTerminal,
     };
     setActiveTerminalClipboard(target);
     return () => clearActiveTerminalClipboard(target);
