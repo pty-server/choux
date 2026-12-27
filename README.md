@@ -79,7 +79,7 @@ Only the output Choux currently holds is searched. Attaching loads just the visi
 
 ## Ptys dependency note
 
-`@pty-server/protocol` and `@pty-server/ptys` (devDependency) come from npm, both on `^0.3.0`. `npm install` is all the setup a fresh clone needs; the resolved versions are recorded in `package-lock.json`. A caret on a `0.x` version locks the minor, so each new ptys minor release needs an explicit bump here.
+`@pty-server/protocol` and `@pty-server/ptys` (devDependency) come from npm, both on `^0.5.0`. `npm install` is all the setup a fresh clone needs; the resolved versions are recorded in `package-lock.json`. A caret on a `0.x` version locks the minor, so each new ptys minor release needs an explicit bump here.
 
 ## Dev loop
 
