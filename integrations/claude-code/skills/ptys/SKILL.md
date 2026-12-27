@@ -38,7 +38,7 @@ ptys wait <id> --exit --timeout 110
 ```
 
 - `--text` matches literal text, including text that was already printed.
-- `--endpoint` waits until the session listens on a port, and prints the address. It can notice a silent session up to 30 seconds late.
+- `--endpoint` waits until the session listens on a port, and prints the port or address. It can notice a silent session up to 30 seconds late. Ports are seen only when the ptys server runs on Linux; elsewhere use `--text`.
 - `--exit` is met by any exit status. Add `--json` to get the status.
 - `--quiet <seconds>` means only that nothing was printed, not that the work is done.
 - The default timeout is 30 seconds, or 60 with `--endpoint`. Keep `--timeout` below the Bash tool's own limit, and wait again if needed.
