@@ -4,8 +4,51 @@ interface ModalOverlayOptions {
   readonly opensByItself?: boolean;
 }
 
+function trackFocusOwner(overlay: HTMLElement): { returnFocus: () => void } {
+  const origin = document.activeElement as HTMLElement | null;
+  let dialogHeldFocus = false;
+  let keyHeld = false;
+  let closed = false;
+
+  function trackFocus({ target }: FocusEvent): void {
+    dialogHeldFocus = overlay.contains(target as Node);
+  }
+
+  function trackKeyDown(): void {
+    keyHeld = true;
+  }
+
+  function trackKeyRelease(): void {
+    keyHeld = false;
+    if (closed) returnFocusNow();
+  }
+
+  function returnFocusNow(): void {
+    window.removeEventListener("focusin", trackFocus);
+    window.removeEventListener("keydown", trackKeyDown, true);
+    window.removeEventListener("keyup", trackKeyRelease, true);
+    window.removeEventListener("blur", trackKeyRelease);
+    const focused = document.activeElement;
+    const focusIsLost = focused === document.body || overlay.contains(focused);
+    if (dialogHeldFocus && focusIsLost && origin?.isConnected) origin.focus({ preventScroll: true });
+  }
+
+  window.addEventListener("focusin", trackFocus);
+  window.addEventListener("keydown", trackKeyDown, true);
+  window.addEventListener("keyup", trackKeyRelease, true);
+  window.addEventListener("blur", trackKeyRelease);
+  return {
+    returnFocus() {
+      closed = true;
+      if (!keyHeld) returnFocusNow();
+    },
+  };
+}
+
 export function modalOverlay(cancel: () => void, { opensByItself = false }: ModalOverlayOptions = {}): Attachment<HTMLElement> {
   return (overlay) => {
+    const { returnFocus } = trackFocusOwner(overlay);
+
     function focusDialog(): void {
       overlay.querySelector<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
     }
@@ -34,6 +77,7 @@ export function modalOverlay(cancel: () => void, { opensByItself = false }: Moda
       overlay.removeEventListener("mousedown", keepFocusOnBackdropPress);
       overlay.removeEventListener("keydown", cancelOnEscape);
       window.removeEventListener("keydown", cancelOnUnfocusedEscape);
+      returnFocus();
     };
   };
 }

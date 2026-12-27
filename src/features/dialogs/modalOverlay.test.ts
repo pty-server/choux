@@ -2,8 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { modalOverlay } from "./modalOverlay";
 
 class FakeNode extends EventTarget {
-  focused = false;
-  focus = vi.fn(() => void (this.focused = true));
+  isConnected = true;
+  constructor(readonly tag = "div") {
+    super();
+  }
+  get focused(): boolean {
+    return activeElement === this;
+  }
+  focus = vi.fn(() => moveFocusTo(this));
+  matches(selector: string): boolean {
+    return selector.split(", ").includes(this.tag);
+  }
 }
 
 class FakeOverlay extends FakeNode {
@@ -12,7 +21,10 @@ class FakeOverlay extends FakeNode {
     super();
   }
   querySelector = () => this.dialog;
-  matches = () => this.focusWithin;
+  contains = (node: unknown) => node === this.dialog;
+  override matches(): boolean {
+    return this.focusWithin;
+  }
 }
 
 let dialog: FakeNode;
@@ -21,7 +33,8 @@ let cancel: ReturnType<typeof vi.fn<() => void>>;
 let detach: () => void;
 let body: FakeNode;
 let modalCount: number;
-let focusedTag: string;
+let origin: FakeNode;
+let activeElement: FakeNode;
 let page: EventTarget;
 
 function openDialog(options?: Parameters<typeof modalOverlay>[1]): void {
@@ -30,10 +43,24 @@ function openDialog(options?: Parameters<typeof modalOverlay>[1]): void {
   detach = modalOverlay(cancel, options)(overlay as unknown as HTMLElement) as () => void;
 }
 
-function pressUnfocused(properties: object): void {
-  const event = Object.assign(new Event("keydown"), properties);
-  Object.defineProperty(event, "target", { value: body });
+function moveFocusTo(node: FakeNode): void {
+  activeElement = node;
+  dispatchOnPage("focusin", node);
+}
+
+function dispatchOnPage(type: string, target: FakeNode, properties: object = {}): void {
+  const event = Object.assign(new Event(type), properties);
+  Object.defineProperty(event, "target", { value: target });
   page.dispatchEvent(event);
+}
+
+function pressUnfocused(properties: object): void {
+  dispatchOnPage("keydown", body, properties);
+}
+
+function closeDialog(): void {
+  if (dialog.focused) activeElement = body;
+  detach();
 }
 
 function dispatch(type: string, properties: object = {}): Event {
@@ -52,14 +79,15 @@ function dispatchInside(type: string): Event {
 beforeEach(() => {
   body = new FakeNode();
   modalCount = 1;
-  focusedTag = "button";
+  origin = new FakeNode("button");
+  activeElement = origin;
   page = new EventTarget();
   vi.stubGlobal("window", page);
   vi.stubGlobal("document", {
     body,
     querySelectorAll: () => ({ length: modalCount }),
     get activeElement() {
-      return { matches: (selector: string) => selector.split(", ").includes(focusedTag) };
+      return activeElement;
     },
   });
   cancel = vi.fn<() => void>();
@@ -78,10 +106,12 @@ describe("modalOverlay", () => {
 
   it.each(["textarea", "input"])("takes focus from a %s only when the user opened the dialog", (tag) => {
     detach();
-    focusedTag = tag;
+    origin = new FakeNode(tag);
+    origin.focus();
     openDialog();
     expect(dialog.focused).toBe(true);
     detach();
+    origin.focus();
     openDialog({ opensByItself: true });
     expect(dialog.focused).toBe(false);
   });
@@ -143,5 +173,56 @@ describe("modalOverlay", () => {
     dispatch("keydown", { key: "Escape" });
     pressUnfocused({ key: "Escape" });
     expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("returns focus to where it was when the dialog closes", () => {
+    closeDialog();
+    expect(origin.focused).toBe(true);
+  });
+
+  it("returns focus only after the key that closed the dialog is released", () => {
+    pressUnfocused({ key: "Escape" });
+    closeDialog();
+    pressUnfocused({ key: "Escape", repeat: true });
+    expect(body.focused).toBe(true);
+    dispatchOnPage("keyup", body, { key: "Escape" });
+    expect(origin.focused).toBe(true);
+  });
+
+  it("does not wait for a key whose release went to another window", () => {
+    pressUnfocused({ key: "Alt" });
+    dispatchOnPage("blur", body);
+    closeDialog();
+    expect(origin.focused).toBe(true);
+  });
+
+  it("returns focus after the user moved into a dialog that opened by itself", () => {
+    detach();
+    origin = new FakeNode("textarea");
+    origin.focus();
+    openDialog({ opensByItself: true });
+    dialog.focus();
+    closeDialog();
+    expect(origin.focused).toBe(true);
+  });
+
+  it("leaves focus alone when something else took it", () => {
+    const question = new FakeNode();
+    question.focus();
+    closeDialog();
+    expect(question.focused).toBe(true);
+  });
+
+  it("leaves lost focus alone when the dialog did not hold it last", () => {
+    new FakeNode().focus();
+    activeElement = body;
+    closeDialog();
+    expect(body.focused).toBe(true);
+  });
+
+  it("does not focus an element that is gone", () => {
+    origin.isConnected = false;
+    closeDialog();
+    expect(origin.focus).not.toHaveBeenCalled();
   });
 });
