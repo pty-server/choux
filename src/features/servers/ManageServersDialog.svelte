@@ -2,6 +2,7 @@
   import { useServerRegistry } from "../../registry/context";
   import { nativeServerUrl, sameTransport, transportKind, validTransport } from "../../registry/serverTransport";
   import { defaultWslDistro, distroLabel, usableDistro, type WslServerTools, type WslTransport } from "../../registry/wsl";
+  import { modalOverlay } from "../dialogs/modalOverlay";
   import { isInsecureRemote } from "./insecureRemote";
   import { PTYS_UPDATE_COMMAND, ptysUpdateFor } from "./ptysRelease";
   import { ptysReleaseWatch } from "./ptysReleaseWatch.svelte";
@@ -261,9 +262,12 @@
 {/snippet}
 
 {#if open}
-  <div class="overlay" role="presentation" onclick={onClose} onkeydown={(e) => e.key === "Escape" && onClose()}>
-    <div class="dialog" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && onClose()}>
-      <h2>Manage servers</h2>
+  <div class="overlay" role="presentation" {@attach modalOverlay(() => onClose())}>
+    <div class="dialog" role="dialog" aria-modal="true" tabindex="-1">
+      <header>
+        <h2>Manage servers</h2>
+        <button type="button" class="cancel" onclick={onClose}>Close</button>
+      </header>
 
       <div class="server-list">
         {#each registry.servers as conn (conn.config.id)}
@@ -440,6 +444,7 @@
     min-width: 480px;
     max-height: 90vh;
     overflow: auto;
+    scroll-padding-top: 5rem;
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
@@ -449,6 +454,7 @@
     border-radius: 6px;
   }
 
+  header { position: sticky; top: calc(var(--sp-4) * -1); z-index: 1; display: flex; align-items: center; justify-content: space-between; margin: calc(var(--sp-4) * -1) calc(var(--sp-4) * -1) 0; padding: var(--sp-3) var(--sp-4); background: var(--bg-elevated); border-bottom: 1px solid var(--border); }
   h2, h3 { margin: 0; color: var(--fg); }
   h2 { font-size: 1rem; }
   h3 { font-size: 0.9rem; }

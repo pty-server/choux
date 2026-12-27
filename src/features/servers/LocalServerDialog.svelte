@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { modalOverlay } from "../dialogs/modalOverlay";
+
   interface Props {
     open: boolean;
     toolAvailable: boolean;
@@ -15,8 +17,8 @@
 </script>
 
 {#if open}
-  <div class="overlay" role="presentation" onclick={onClose} onkeydown={(event) => event.key === "Escape" && onClose()}>
-    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="local-server-title" tabindex="-1" onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()}>
+  <div class="overlay" role="presentation" {@attach modalOverlay(() => onClose(), { opensByItself: true })}>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="local-server-title" tabindex="-1">
       <h2 id="local-server-title">No local ptys server is running</h2>
       {#if toolAvailable}
         <p>Start a local, network-private daemon and Choux will connect through its control socket.</p>

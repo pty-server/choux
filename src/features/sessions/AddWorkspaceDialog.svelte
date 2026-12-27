@@ -2,6 +2,7 @@
   import { defaultWorkspaceName, type DirectoryEntry, type DirectoryListing, type WorkspaceKind } from "@pty-server/protocol";
   import { useServerRegistry } from "../../registry/context";
   import { incompatibleServerMessage, runnerSupport } from "../../registry/protocolSupport";
+  import { modalOverlay } from "../dialogs/modalOverlay";
   import DirectoryBrowser from "./DirectoryBrowser.svelte";
 
   interface Props {
@@ -49,8 +50,8 @@
 </script>
 
 {#if open}
-  <div class="overlay" role="presentation" onclick={onClose} onkeydown={(e) => e.key === "Escape" && onClose()}>
-    <div class="dialog" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && onClose()}>
+  <div class="overlay" role="presentation" {@attach modalOverlay(() => onClose())}>
+    <div class="dialog" role="dialog" aria-modal="true" tabindex="-1">
       <h2>Add Workspace</h2>
 
       {#if registry.servers.length > 1}

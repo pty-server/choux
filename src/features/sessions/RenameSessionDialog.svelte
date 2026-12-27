@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Session } from "@pty-server/protocol";
+  import { modalOverlay } from "../dialogs/modalOverlay";
 
   interface Props {
     open: boolean;
@@ -45,8 +46,8 @@
 </script>
 
 {#if open && session}
-  <div class="overlay" role="presentation" onclick={() => !saving && onClose()} onkeydown={(event) => event.key === "Escape" && !saving && onClose()}>
-    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="rename-session-title" tabindex="-1" onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.key === "Escape" && !saving && onClose()}>
+  <div class="overlay" role="presentation" {@attach modalOverlay(() => !saving && onClose())}>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="rename-session-title" tabindex="-1">
       <h2 id="rename-session-title">Rename Session</h2>
       <form onsubmit={(event) => { event.preventDefault(); void save(); }}>
         <label>

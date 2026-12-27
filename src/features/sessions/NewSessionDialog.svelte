@@ -3,6 +3,7 @@
   import { useServerRegistry } from "../../registry/context";
   import { incompatibleServerMessage, runnerSupport } from "../../registry/protocolSupport";
   import { formatArgs, parseArgsString, type SessionProfile } from "../../registry/sessionProfiles";
+  import { modalOverlay } from "../dialogs/modalOverlay";
   import { cwdFieldValue } from "./cwdField";
   import DirectoryBrowser from "./DirectoryBrowser.svelte";
 
@@ -105,8 +106,8 @@
 </script>
 
 {#if open}
-  <div class="overlay" role="presentation" onclick={handleCancel} onkeydown={(e) => e.key === "Escape" && handleCancel()}>
-    <div class="dialog" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && handleCancel()}>
+  <div class="overlay" role="presentation" {@attach modalOverlay(() => handleCancel())}>
+    <div class="dialog" role="dialog" aria-modal="true" tabindex="-1">
       <h2>New Session</h2>
 
       {#if profiles.length > 0}

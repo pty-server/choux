@@ -1,5 +1,6 @@
 <script lang="ts">
   import { distroLabel, usableDistro, type WslProbe, type WslStatus } from "../../registry/wsl";
+  import { modalOverlay } from "../dialogs/modalOverlay";
   import { wslDialogStage } from "./wslDialog";
 
   interface Props {
@@ -24,8 +25,8 @@
 </script>
 
 {#if open}
-  <div class="overlay" role="presentation" onclick={onClose} onkeydown={(event) => event.key === "Escape" && onClose()}>
-    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="wsl-server-title" tabindex="-1" onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()}>
+  <div class="overlay" role="presentation" {@attach modalOverlay(() => onClose(), { opensByItself: true })}>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="wsl-server-title" tabindex="-1">
       <h2 id="wsl-server-title">Run ptys in WSL</h2>
       {#if stage.kind === "loading"}
         <p>Looking for WSL distributions...</p>
