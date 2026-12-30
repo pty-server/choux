@@ -55,7 +55,9 @@ Choux reaches a ptys server in one of four ways, managed under **Manage servers*
 
 ## Links in the terminal
 
-`Ctrl+click` (`Cmd+click` on macOS) on a web address in the terminal opens it in your browser. A plain click or a tap opens a menu that shows the address, with **Open link** and **Copy link address**; dragging across the address to select text does neither. Programs can also attach a link to other text (OSC 8 hyperlinks): hovering such a link shows the address it really opens. Only `http` and `https` links open; Choux ignores links of any other kind.
+`Ctrl+click` (`Cmd+click` on macOS) on a web address in the terminal opens it in your browser. A plain click or a tap opens a menu that shows the address, with **Open link** and **Copy link address**; dragging across the address to select text does neither. Programs can also attach a link to other text (OSC 8 hyperlinks): hovering such a link shows the address it really opens. Only `http` and `https` links open.
+
+Links to files and directories (`file://`) are never opened. Hovering one shows its path, and a right click opens a menu with **Copy path**. In a session on a local server the menu also has **Show in file explorer**, which selects the file or directory in its parent folder; a link that names a host does not get it. A plain click on such a link goes only to the program in the terminal. Choux ignores links of any other kind.
 
 ## Find in the terminal
 

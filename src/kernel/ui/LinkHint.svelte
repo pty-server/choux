@@ -145,6 +145,7 @@
 
   .address {
     overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 
   strong {

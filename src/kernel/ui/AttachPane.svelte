@@ -13,6 +13,7 @@
   import { nativeSocketFactory } from "../transport/nativeTransport";
   import type { ServerTransport } from "../../registry/serverTransport";
   import { readClipboardText, writeClipboardText } from "../platform/clipboard";
+  import { showInFileExplorer } from "../platform/fileLink";
   import { openExternalUrl } from "../platform/openUrl";
   import FindBar from "./FindBar.svelte";
   import type { FindBarSide } from "./findBarModel";
@@ -66,6 +67,7 @@
     y: number;
     hasSelection: boolean;
     link?: MenuLink;
+    problem?: string;
   }
 
   let { baseUrl, native, token, sessionId, serverId, readonly, lossy, theme, fontSize, copyOnSelect = false, layoutRevision, onDims, onConnectionState, onProtocolMismatch }: Props = $props();
@@ -157,11 +159,23 @@
 
   function handleContextMenu(event: MouseEvent): void {
     event.preventDefault();
+    if (hoveredLink?.destination.filePath !== undefined) {
+      showContextMenu(event, hoveredLink);
+      return;
+    }
     if (appGrabsMouse(event)) {
       contextMenu = undefined;
       return;
     }
     showContextMenu(event, undefined);
+  }
+
+  function keepFileMenuPressFromPty(event: MouseEvent): void {
+    const opensContextMenu = event.button === 2 || (isMacPlatform() && event.button === 0 && event.ctrlKey);
+    if (!opensContextMenu || hoveredLink?.destination.filePath === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    terminal?.focus();
   }
 
   function showContextMenu({ clientX, clientY }: MouseEvent, link: MenuLink | undefined): void {
@@ -192,9 +206,25 @@
     openExternalUrl(uri);
   }
 
-  function copyLinkAddress(uri: string): void {
+  function copyFromLink(text: string): void {
     terminal?.focus();
-    void writeClipboardText(uri).catch(() => {});
+    void writeClipboardText(text).catch(() => {});
+  }
+
+  function isOnThisMachine({ host }: LinkDestination): boolean {
+    return native?.kind === "local" && host === "";
+  }
+
+  async function showFile(path: string): Promise<void> {
+    terminal?.focus();
+    const menu = contextMenu;
+    let problem: string | undefined;
+    try {
+      await showInFileExplorer(path);
+    } catch {
+      problem = "Choux could not show this path. It may no longer exist, or no file manager is available.";
+    }
+    if (contextMenu === menu) contextMenu = menu && problem ? { ...menu, problem } : undefined;
   }
 
   // Native pastes (Ctrl+V, middle click) go through the same path as Choux's
@@ -452,7 +482,10 @@
       class="terminal-container"
       bind:this={container}
       onpointerdowncapture={() => links?.pressStarted()}
-      onmousedowncapture={(event) => linkClicks.pressed(event)}
+      onmousedowncapture={(event) => {
+        linkClicks.pressed(event);
+        keepFileMenuPressFromPty(event);
+      }}
       oncontextmenu={handleContextMenu}
       onauxclick={handleAuxClick}
       onmouseup={handleMouseUp}
@@ -489,11 +522,20 @@
       <div class="link-address" role="presentation">
         <p><span>{link.destination.scheme}</span><strong>{link.destination.host}</strong><span>{link.destination.rest}</span></p>
         {#if link.destination.hasCredentials}<p class="warning">This link also carries a user name or password.</p>{/if}
+        {#if contextMenu.problem}<p class="warning" role="alert">{contextMenu.problem}</p>{/if}
       </div>
+    {/if}
+    {#if link?.destination.filePath !== undefined}
+      {@const path = link.destination.filePath}
+      {#if isOnThisMachine(link.destination)}
+        <button type="button" role="menuitem" onclick={() => void showFile(path)}>Show in file explorer</button>
+      {/if}
+      <button type="button" role="menuitem" onclick={() => runMenuCommand(() => copyFromLink(path))}>Copy path</button>
+    {:else if link}
       <button type="button" role="menuitem" class="with-gesture" onclick={() => runMenuCommand(() => openLink(link.uri))}>
         <span>Open link</span><span class="gesture">{openLinkGesture}</span>
       </button>
-      <button type="button" role="menuitem" onclick={() => runMenuCommand(() => copyLinkAddress(link.uri))}>Copy link address</button>
+      <button type="button" role="menuitem" onclick={() => runMenuCommand(() => copyFromLink(link.uri))}>Copy link address</button>
     {:else}
       <button
         type="button"
@@ -602,6 +644,10 @@
     color: var(--fg-dim);
     font-size: 0.75rem;
     overflow-wrap: anywhere;
+  }
+
+  .link-address p {
+    white-space: pre-wrap;
   }
 
   .link-address strong {

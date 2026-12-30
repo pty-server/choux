@@ -69,8 +69,15 @@ describe("terminal links", () => {
     screen.terminal.dispose();
   });
 
-  it("leaves non-HTTP links to xterm's own refusal", () => {
-    expect(handler.allowNonHttpProtocols).toBeFalsy();
+  it.each(["open", "menu"] as const)("shows the path of a file link but does nothing on a click that means %s", (action) => {
+    const file = "file:///home/me/a.md";
+    actionFor.mockReturnValue(action);
+    hoverAndDisplay(file);
+    expect(hovered?.destination.filePath).toBe("/home/me/a.md");
+    links.pressStarted();
+    handler.activate(click, file, range);
+    expect(open).not.toHaveBeenCalled();
+    expect(openMenu).not.toHaveBeenCalled();
   });
 
   it("shows the destination on hover and opens it on a click that asks for it", () => {
@@ -184,10 +191,10 @@ describe("terminal links", () => {
     expect(screen.options.linkHandler).toBeNull();
   });
 
-  it("marks only links that can open", async () => {
-    await screen.write("\x1b]8;;https://example.com\x07web\x1b]8;;\x07 \x1b]8;id=1;file:///etc/passwd\x07file\x1b]8;;\x07 \x1b]8;;http://[\x07bad\x1b]8;;\x07");
-    expect(screen.buffer.active.getLine(0)!.translateToString(true)).toBe("web file bad");
-    expect(screen.underlined(0)).toBe("web");
+  it("marks only web and file links", async () => {
+    await screen.write("\x1b]8;;https://example.com\x07web\x1b]8;;\x07 \x1b]8;id=1;file:///etc/passwd\x07file\x1b]8;;\x07 \x1b]8;;javascript:alert(1)\x07js\x1b]8;;\x07 \x1b]8;;file:///a%0Ab\x07nl\x1b]8;;\x07 \x1b]8;;http://[\x07bad\x1b]8;;\x07");
+    expect(screen.buffer.active.getLine(0)!.translateToString(true)).toBe("web file js nl bad");
+    expect(screen.underlined(0)).toBe("webfile");
   });
 
   it.each([
@@ -201,8 +208,8 @@ describe("terminal links", () => {
       return false;
     });
     links = new TerminalLinks({ terminal: screen, actionFor, open, openMenu, onHover: () => {} });
-    await screen.write(`${before}\x1b]8;;file:///b\x07b\x1b]8;;\x07\x1b]8;;file:///c\x07c`);
-    expect(passed).toContain(";file:///b");
-    expect(passed).not.toContain(";file:///c");
+    await screen.write(`${before}\x1b]8;;vscode://b\x07b\x1b]8;;\x07\x1b]8;;vscode://c\x07c`);
+    expect(passed).toContain(";vscode://b");
+    expect(passed).not.toContain(";vscode://c");
   });
 });

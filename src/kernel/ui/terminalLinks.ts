@@ -45,7 +45,9 @@ export class TerminalLinks {
     this.open = open;
     this.onHover = onHover;
     terminal.options.linkHandler = {
+      allowNonHttpProtocols: true,
       activate: (event, uri, range) => {
+        if (parseHttpUrl(uri) === undefined) return;
         const action = actionFor(event);
         if (action === "open") this.openIfDisplayed(uri, range);
         else if (action === "menu") openMenu(event, uri);
@@ -118,7 +120,7 @@ export class TerminalLinks {
       if (closesLink) this.linkInProgress = false;
       return false;
     }
-    if (parseHttpUrl(uri) === undefined) return !this.linkInProgress;
+    if (linkDestination(uri) === undefined) return !this.linkInProgress;
     this.linkInProgress = true;
     return false;
   }

@@ -17,7 +17,7 @@ describe("link destination", () => {
     expect(shown(uri)).toBe(expected);
   });
 
-  it.each(["javascript:alert(1)", "file:///etc/passwd", "not a url", ""])("has none for %s", (uri) => {
+  it.each(["javascript:alert(1)", "file:///a%0Ab", "vscode://file/a", "not a url", ""])("has none for %s", (uri) => {
     expect(linkDestination(uri)).toBeUndefined();
   });
 
@@ -51,6 +51,20 @@ describe("link destination", () => {
     expect(destination.host).toBe("example.com");
     expect(destination.rest).toHaveLength(maximumRestLength);
     expect(destination.rest.endsWith("\u2026")).toBe(true);
+  });
+
+  it("shows the path of a file and keeps it whole for copying", () => {
+    expect(shown("file:///home/me/a%20b.md")).toBe("file:///home/me/a b.md");
+    expect(shown("file://build-box/srv/a")).toBe("file://build-box/srv/a");
+    const long = `/${"folder/".repeat(50)}name.md`;
+    const destination = linkDestination(`file://${long}`)!;
+    expect(destination.filePath).toBe(long);
+    expect(destination.rest).toHaveLength(maximumRestLength);
+    expect(destination.rest.endsWith("/name.md")).toBe(true);
+  });
+
+  it("has no file path for a web address", () => {
+    expect(linkDestination("https://example.com/a")?.filePath).toBeUndefined();
   });
 
   it("keeps the owning end of a host that is too long", () => {

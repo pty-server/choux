@@ -1,3 +1,4 @@
+import { parseFileUrl } from "../platform/fileLink";
 import { parseHttpUrl } from "../platform/openUrl";
 
 export interface LinkDestination {
@@ -5,6 +6,7 @@ export interface LinkDestination {
   host: string;
   rest: string;
   hasCredentials: boolean;
+  filePath?: string;
 }
 
 export const maximumHostLength = 100;
@@ -19,7 +21,7 @@ function keepEnd(text: string, limit: number): string {
   return text.length <= limit ? text : `${ellipsis}${text.slice(1 - limit)}`;
 }
 
-export function linkDestination(uri: string): LinkDestination | undefined {
+function webDestination(uri: string): LinkDestination | undefined {
   const url = parseHttpUrl(uri);
   if (url === undefined) return undefined;
   const rest = `${url.pathname}${url.search}${url.hash}`;
@@ -29,4 +31,20 @@ export function linkDestination(uri: string): LinkDestination | undefined {
     rest: rest === "/" ? "" : keepStart(rest, maximumRestLength),
     hasCredentials: url.username !== "" || url.password !== "",
   };
+}
+
+function fileDestination(uri: string): LinkDestination | undefined {
+  const location = parseFileUrl(uri);
+  if (location === undefined) return undefined;
+  return {
+    scheme: "file://",
+    host: keepEnd(location.host, maximumHostLength),
+    rest: keepEnd(location.path, maximumRestLength),
+    hasCredentials: false,
+    filePath: location.path,
+  };
+}
+
+export function linkDestination(uri: string): LinkDestination | undefined {
+  return webDestination(uri) ?? fileDestination(uri);
 }
