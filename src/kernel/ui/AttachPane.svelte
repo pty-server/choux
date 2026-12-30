@@ -16,8 +16,10 @@
   import { openExternalUrl } from "../platform/openUrl";
   import FindBar from "./FindBar.svelte";
   import type { FindBarSide } from "./findBarModel";
+  import { contextMenuPlacement, visibleWindowArea } from "./contextMenuPlacement";
   import LinkHint from "./LinkHint.svelte";
   import { LinkClickDetector } from "./linkClick";
+  import { linkDestination, type LinkDestination } from "./linkDestination";
   import { TerminalLinks, type HoveredLink } from "./terminalLinks";
   import { isMacPlatform } from "../extensibility/keydispatch";
   import {
@@ -54,20 +56,40 @@
     onProtocolMismatch?: (serverProtocol: number) => void;
   }
 
+  interface MenuLink {
+    uri: string;
+    destination: LinkDestination;
+  }
+
+  interface ContextMenu {
+    x: number;
+    y: number;
+    hasSelection: boolean;
+    link?: MenuLink;
+  }
+
   let { baseUrl, native, token, sessionId, serverId, readonly, lossy, theme, fontSize, copyOnSelect = false, layoutRevision, onDims, onConnectionState, onProtocolMismatch }: Props = $props();
 
   let container: HTMLDivElement | undefined = $state(undefined);
   let terminal: Terminal | undefined = $state(undefined);
   let requestResize = $state<(() => void) | undefined>(undefined);
-  let contextMenu = $state<{ x: number; y: number; hasSelection: boolean } | undefined>(undefined);
+  let contextMenu = $state<ContextMenu | undefined>(undefined);
+  let contextMenuElement = $state<HTMLDivElement | undefined>(undefined);
+  let contextMenuWidth = $state(0);
+  let contextMenuHeight = $state(0);
+  let visibleArea = $state.raw(visibleWindowArea());
+  let contextMenuPlace = $derived(
+    contextMenu && contextMenuPlacement(contextMenu, { width: contextMenuWidth, height: contextMenuHeight }, visibleArea),
+  );
   let pendingPaste = $state<string | undefined>(undefined);
   let findOpen = $state(false);
   let findBar = $state<FindBar | undefined>(undefined);
   let findSide = $state<FindBarSide>("top");
   let links: TerminalLinks | undefined;
   const linkClicks = new LinkClickDetector(isMacPlatform());
+  const openLinkGesture = isMacPlatform() ? "Cmd+click" : "Ctrl+click";
   let hoveredLink = $state.raw<HoveredLink | undefined>(undefined);
-  let keyHeldOnFindClose: string | undefined;
+  let keyHeldOnClose: string | undefined;
 
   let cols = $state(0);
   let rows = $state(0);
@@ -139,11 +161,40 @@
       contextMenu = undefined;
       return;
     }
-    contextMenu = {
-      x: Math.min(event.clientX, window.innerWidth - 176),
-      y: Math.min(event.clientY, window.innerHeight - 128),
-      hasSelection: terminal?.hasSelection() ?? false,
-    };
+    showContextMenu(event, undefined);
+  }
+
+  function showContextMenu({ clientX, clientY }: MouseEvent, link: MenuLink | undefined): void {
+    visibleArea = visibleWindowArea();
+    contextMenu = { x: clientX, y: clientY, hasSelection: terminal?.hasSelection() ?? false, link };
+  }
+
+  function openLinkMenu(event: MouseEvent, uri: string): void {
+    const destination = linkDestination(uri);
+    if (destination) showContextMenu(event, { uri, destination });
+  }
+
+  function closeContextMenuOnOutsidePress(event: PointerEvent): void {
+    if (event.target instanceof Node && contextMenuElement?.contains(event.target)) return;
+    contextMenu = undefined;
+  }
+
+  function closeContextMenuOnEscape(event: KeyboardEvent): void {
+    if (contextMenu === undefined || event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    contextMenu = undefined;
+    keyHeldOnClose = event.code;
+  }
+
+  function openLink(uri: string): void {
+    terminal?.focus();
+    openExternalUrl(uri);
+  }
+
+  function copyLinkAddress(uri: string): void {
+    terminal?.focus();
+    void writeClipboardText(uri).catch(() => {});
   }
 
   // Native pastes (Ctrl+V, middle click) go through the same path as Choux's
@@ -185,23 +236,33 @@
 
   function closeFind(heldKey: string | undefined): void {
     findOpen = false;
-    keyHeldOnFindClose = heldKey;
+    keyHeldOnClose = heldKey;
     terminal?.focus();
   }
 
-  function keepHeldFindKeyFromPty(event: KeyboardEvent): void {
-    if (event.repeat && event.code === keyHeldOnFindClose) {
+  function keepHeldCloseKeyFromPty(event: KeyboardEvent): void {
+    if (event.repeat && event.code === keyHeldOnClose) {
       event.preventDefault();
       event.stopPropagation();
       return;
     }
-    keyHeldOnFindClose = undefined;
+    keyHeldOnClose = undefined;
   }
 
   function runMenuCommand(action: () => void): void {
-    contextMenu = undefined;
     action();
+    contextMenu = undefined;
   }
+
+  $effect(() => {
+    if (!contextMenu) return;
+    const update = () => visibleArea = visibleWindowArea();
+    const sources = [window, window.visualViewport];
+    for (const source of sources) for (const change of ["resize", "scroll"]) source?.addEventListener(change, update);
+    return () => {
+      for (const source of sources) for (const change of ["resize", "scroll"]) source?.removeEventListener(change, update);
+    };
+  });
 
   $effect(() => {
     if (!terminal) return;
@@ -265,12 +326,15 @@
     // report behavior; TUI applications already manage those queries.
     term.loadAddon(new ImageAddon({ enableSizeReports: false }));
     term.loadAddon(new WebLinksAddon((event, uri) => {
-      if (linkClicks.isPlainLeftClick(event)) openExternalUrl(uri);
+      const action = linkClicks.actionFor(event);
+      if (action === "open") openExternalUrl(uri);
+      else if (action === "menu") openLinkMenu(event, uri);
     }));
     const terminalLinks = new TerminalLinks({
       terminal: term,
-      isClick: (event) => linkClicks.isPlainLeftClick(event),
+      actionFor: (event) => linkClicks.actionFor(event),
       open: openExternalUrl,
+      openMenu: openLinkMenu,
       onHover: (link) => {
         hoveredLink = link;
       },
@@ -376,8 +440,8 @@
 </script>
 
 <svelte:window
-  onclick={() => contextMenu = undefined}
-  onkeydown={(event) => { if (event.key === "Escape") contextMenu = undefined; }}
+  onpointerdown={closeContextMenuOnOutsidePress}
+  onkeydowncapture={closeContextMenuOnEscape}
 />
 
 <!-- Session details live in the status bar (Shell.svelte) to avoid duplicating
@@ -393,7 +457,7 @@
       onauxclick={handleAuxClick}
       onmouseup={handleMouseUp}
       onpastecapture={handlePaste}
-      onkeydowncapture={keepHeldFindKeyFromPty}
+      onkeydowncapture={keepHeldCloseKeyFromPty}
     ></div>
     {#if findOpen && terminal}
       <FindBar bind:this={findBar} bind:side={findSide} {terminal} {theme} onClose={closeFind} />
@@ -410,30 +474,51 @@
 </div>
 
 {#if contextMenu}
-  <div class="context-menu" role="menu" tabindex="-1" style={`left: ${contextMenu.x}px; top: ${contextMenu.y}px`}>
-    <button
-      type="button"
-      role="menuitem"
-      disabled={!contextMenu.hasSelection}
-      onclick={() => runMenuCommand(() => void copySelection())}
-    >Copy</button>
-    <button
-      type="button"
-      role="menuitem"
-      disabled={readonly}
-      onclick={() => runMenuCommand(() => void pasteFromClipboard())}
-    >Paste</button>
-    <button
-      type="button"
-      role="menuitem"
-      onclick={() => runMenuCommand(() => terminal?.selectAll())}
-    >Select all</button>
-    <button
-      type="button"
-      role="menuitem"
-      disabled={!contextMenu.hasSelection}
-      onclick={() => runMenuCommand(() => terminal?.clearSelection())}
-    >Clear selection</button>
+  {@const link = contextMenu.link}
+  <div
+    class="context-menu"
+    role="menu"
+    tabindex="-1"
+    bind:this={contextMenuElement}
+    bind:offsetWidth={contextMenuWidth}
+    bind:offsetHeight={contextMenuHeight}
+    style:left={`${contextMenuPlace?.x ?? 0}px`}
+    style:top={`${contextMenuPlace?.y ?? 0}px`}
+  >
+    {#if link}
+      <div class="link-address" role="presentation">
+        <p><span>{link.destination.scheme}</span><strong>{link.destination.host}</strong><span>{link.destination.rest}</span></p>
+        {#if link.destination.hasCredentials}<p class="warning">This link also carries a user name or password.</p>{/if}
+      </div>
+      <button type="button" role="menuitem" class="with-gesture" onclick={() => runMenuCommand(() => openLink(link.uri))}>
+        <span>Open link</span><span class="gesture">{openLinkGesture}</span>
+      </button>
+      <button type="button" role="menuitem" onclick={() => runMenuCommand(() => copyLinkAddress(link.uri))}>Copy link address</button>
+    {:else}
+      <button
+        type="button"
+        role="menuitem"
+        disabled={!contextMenu.hasSelection}
+        onclick={() => runMenuCommand(() => void copySelection())}
+      >Copy</button>
+      <button
+        type="button"
+        role="menuitem"
+        disabled={readonly}
+        onclick={() => runMenuCommand(() => void pasteFromClipboard())}
+      >Paste</button>
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => runMenuCommand(() => terminal?.selectAll())}
+      >Select all</button>
+      <button
+        type="button"
+        role="menuitem"
+        disabled={!contextMenu.hasSelection}
+        onclick={() => runMenuCommand(() => terminal?.clearSelection())}
+      >Clear selection</button>
+    {/if}
   </div>
 {/if}
 
@@ -500,7 +585,10 @@
   .context-menu {
     position: fixed;
     z-index: 200;
+    box-sizing: border-box;
+    width: max-content;
     min-width: 170px;
+    max-width: 100vw;
     padding: var(--sp-1);
     border: 1px solid var(--border);
     border-radius: 4px;
@@ -508,7 +596,24 @@
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
   }
 
+  .link-address {
+    max-width: min(24rem, 90vw);
+    padding: var(--sp-2);
+    color: var(--fg-dim);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+
+  .link-address strong {
+    color: var(--fg);
+  }
+
+  .link-address .warning {
+    color: var(--status-warn);
+  }
+
   .context-menu button {
+    display: block;
     width: 100%;
     padding: var(--sp-2);
     border: none;
@@ -518,6 +623,16 @@
     font: inherit;
     text-align: left;
     cursor: pointer;
+  }
+
+  .context-menu .with-gesture {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--sp-4);
+  }
+
+  .gesture {
+    color: var(--fg-dim);
   }
 
   .context-menu button:disabled {

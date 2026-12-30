@@ -1,5 +1,6 @@
 import type { IBufferRange, IDisposable, ILinkHandler, Terminal } from "@xterm/xterm";
 import { parseHttpUrl } from "../platform/openUrl";
+import type { LinkAction } from "./linkClick";
 import { linkDestination, type LinkDestination } from "./linkDestination";
 
 const hyperlinkOsc = 8;
@@ -17,8 +18,9 @@ export interface LinkTerminal extends Pick<Terminal, "buffer" | "onRender"> {
 
 interface TerminalLinksOptions {
   terminal: LinkTerminal;
-  isClick: (event: MouseEvent) => boolean;
+  actionFor: (event: MouseEvent) => LinkAction | undefined;
   open: (uri: string) => void;
+  openMenu: (event: MouseEvent, uri: string) => void;
   onHover: (link: HoveredLink | undefined) => void;
 }
 
@@ -38,13 +40,15 @@ export class TerminalLinks {
   private uriShownAtPress: string | undefined;
   private linkInProgress = false;
 
-  constructor({ terminal, isClick, open, onHover }: TerminalLinksOptions) {
+  constructor({ terminal, actionFor, open, openMenu, onHover }: TerminalLinksOptions) {
     this.terminal = terminal;
     this.open = open;
     this.onHover = onHover;
     terminal.options.linkHandler = {
       activate: (event, uri, range) => {
-        if (isClick(event)) this.activate(uri, range);
+        const action = actionFor(event);
+        if (action === "open") this.openIfDisplayed(uri, range);
+        else if (action === "menu") openMenu(event, uri);
       },
       hover: (_event, uri, range) => this.show(uri, range),
       leave: () => this.dismiss(),
@@ -77,7 +81,7 @@ export class TerminalLinks {
     this.terminal.options.linkHandler = null;
   }
 
-  private activate(uri: string, range: IBufferRange): void {
+  private openIfDisplayed(uri: string, range: IBufferRange): void {
     if (this.hovered?.uri === uri && this.uriShownAtPress === uri) this.open(uri);
     else this.show(uri, range);
   }

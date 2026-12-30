@@ -1,6 +1,7 @@
 import { Terminal } from "@xterm/headless";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ILinkHandler } from "@xterm/xterm";
+import type { LinkAction } from "./linkClick";
 import { TerminalLinks, type HoveredLink } from "./terminalLinks";
 
 const range = { start: { x: 1, y: 1 }, end: { x: 4, y: 1 } };
@@ -45,7 +46,8 @@ describe("terminal links", () => {
   let handler: ILinkHandler;
   let hovered: HoveredLink | undefined;
   const open = vi.fn();
-  const isClick = vi.fn(() => true);
+  const openMenu = vi.fn();
+  const actionFor = vi.fn((): LinkAction | undefined => "open");
 
   function hoverAndDisplay(uri: string): void {
     handler.hover!(click, uri, range);
@@ -54,10 +56,11 @@ describe("terminal links", () => {
 
   beforeEach(() => {
     open.mockReset();
-    isClick.mockReturnValue(true);
+    openMenu.mockReset();
+    actionFor.mockReturnValue("open");
     hovered = undefined;
     screen = new RenderedTerminal();
-    links = new TerminalLinks({ terminal: screen, isClick, open, onHover: (link) => (hovered = link) });
+    links = new TerminalLinks({ terminal: screen, actionFor, open, openMenu, onHover: (link) => (hovered = link) });
     handler = screen.options.linkHandler!;
   });
 
@@ -70,7 +73,7 @@ describe("terminal links", () => {
     expect(handler.allowNonHttpProtocols).toBeFalsy();
   });
 
-  it("shows the destination on hover and opens it on click", () => {
+  it("shows the destination on hover and opens it on a click that asks for it", () => {
     hoverAndDisplay(safe);
     expect(hovered?.destination).toMatchObject({ host: "example.com", rest: "/a" });
     expect(hovered?.range).toBe(range);
@@ -83,11 +86,20 @@ describe("terminal links", () => {
     hoverAndDisplay(safe);
     const shown = hovered;
     links.pressStarted();
-    isClick.mockReturnValue(false);
+    actionFor.mockReturnValue(undefined);
     handler.activate(click, safe, range);
-    expect(isClick).toHaveBeenLastCalledWith(click);
+    expect(actionFor).toHaveBeenLastCalledWith(click);
     expect(open).not.toHaveBeenCalled();
+    expect(openMenu).not.toHaveBeenCalled();
     expect(hovered).toBe(shown);
+  });
+
+  it("opens the menu instead of the link, even before the destination is on display", () => {
+    actionFor.mockReturnValue("menu");
+    links.pressStarted();
+    handler.activate(click, safe, range);
+    expect(openMenu).toHaveBeenCalledExactlyOnceWith(click, safe);
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("hides the destination on leave", () => {
@@ -116,7 +128,7 @@ describe("terminal links", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it("needs a second tap where a tap is also the first hover", () => {
+  it("needs a second click where the first one is also the first hover", () => {
     links.pressStarted();
     hoverAndDisplay(safe);
     handler.activate(click, safe, range);
@@ -188,7 +200,7 @@ describe("terminal links", () => {
       passed.push(data);
       return false;
     });
-    links = new TerminalLinks({ terminal: screen, isClick, open, onHover: () => {} });
+    links = new TerminalLinks({ terminal: screen, actionFor, open, openMenu, onHover: () => {} });
     await screen.write(`${before}\x1b]8;;file:///b\x07b\x1b]8;;\x07\x1b]8;;file:///c\x07c`);
     expect(passed).toContain(";file:///b");
     expect(passed).not.toContain(";file:///c");
